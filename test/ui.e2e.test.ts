@@ -17,6 +17,84 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 5_000): Promise<v
   }
 }
 
+test("translated title and body are displayed with the original title below", async (context) => {
+  const database = openDatabase(":memory:");
+  context.after(() => database.close());
+  const at = "2026-08-15T00:00:00.000Z";
+  database.prepare(`INSERT INTO items(id, canonical_url, title, discovered_at, feed_content, extraction_status, created_at, updated_at)
+    VALUES (1, 'https://www.tsuyukimakoto.com/article/', 'Original title', ?, 'Original body', 'available', ?, ?)`).run(at, at, at);
+  database.prepare(`INSERT INTO item_analyses(item_id, kind, model_id, prompt_version, summary_ja, key_points_json, analyzed_at)
+    VALUES (1, 'analysis', 'fixture', 'v1', '要約', '[]', ?)`).run(at);
+  database.prepare(`INSERT INTO item_analyses(item_id, kind, model_id, prompt_version, translated_title, translated_content, analyzed_at)
+    VALUES (1, 'translation', 'fixture', 'v1', '日本語のタイトル', '日本語の本文', ?)`).run(at);
+  const server = createAppServer(resolve(process.cwd(), "public"), createApplicationOperations(database, loadConfig({ NEWSZNAC_PORT: "0" })));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`http://127.0.0.1:${address.port}`);
+  await page.locator("#filter-all").click();
+  await page.locator(".article-card").first().click();
+  assert.equal(await page.locator(".reader-content h1").textContent(), "日本語のタイトル");
+  assert.equal(await page.locator(".original-title").textContent(), "Original title");
+  const hatenaLink = page.locator("#hatena-link");
+  assert.equal(await hatenaLink.getAttribute("href"), "https://b.hatena.ne.jp/entry/s/www.tsuyukimakoto.com/article/");
+  assert.equal(await hatenaLink.getAttribute("target"), "_blank");
+  assert.match(await hatenaLink.getAttribute("rel") ?? "", /noopener/);
+  await page.evaluate(() => { (window as any).openedUrl = null; window.open = ((url: string | URL | undefined) => { (window as any).openedUrl = url; return null; }) as typeof window.open; });
+  await page.keyboard.press("h");
+  assert.equal(await page.evaluate(() => (window as any).openedUrl), "https://b.hatena.ne.jp/entry/s/www.tsuyukimakoto.com/article/");
+  await page.locator("#search").fill("h");
+  await page.evaluate(() => { (window as any).openedUrl = null; });
+  await page.keyboard.press("h");
+  assert.equal(await page.evaluate(() => (window as any).openedUrl), null);
+  await page.locator("#stored-content-button").click();
+  assert.equal(await page.locator(".article-body").textContent(), "日本語の本文");
+});
+
+test("bulk read confirms the global scope and refreshes the article list", async (context) => {
+  const database = openDatabase(":memory:");
+  context.after(() => database.close());
+  const at = "2026-08-15T00:00:00.000Z";
+  const insert = database.prepare("INSERT INTO items(id, canonical_url, title, discovered_at, extraction_status, created_at, updated_at) VALUES (?, ?, ?, ?, 'available', ?, ?)");
+  const analysis = database.prepare("INSERT INTO item_analyses(item_id, kind, model_id, prompt_version, summary_ja, labels_json, priority, key_points_json, item_type, original_language, analyzed_at) VALUES (?, 'analysis', 'fixture', 'v1', 'Summary', '[]', 50, '[]', 'article', 'ja', ?)");
+  for (let id = 1; id <= 25; id++) {
+    insert.run(id, `https://www.tsuyukimakoto.com/${id}`, `Article ${id}`, at, at, at);
+    if (id !== 25) analysis.run(id, at);
+  }
+  const operations = createApplicationOperations(database, loadConfig({ NEWSZNAC_PORT: "0" }));
+  await operations.execute("article.save", { articleId: 1, saved: true }, "web");
+  const server = createAppServer(resolve(process.cwd(), "public"), operations);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`http://127.0.0.1:${address.port}`);
+  await page.locator("#filter-all").click();
+  const button = page.locator("#mark-unprotected-read");
+  await button.waitFor();
+  page.once("dialog", async (dialog) => { assert.match(dialog.message(), /全記事が対象/); await dialog.dismiss(); });
+  await button.click();
+  assert.equal(database.prepare("SELECT count(*) AS count FROM item_user_states WHERE is_read = 1").get()?.count, 0);
+  page.once("dialog", async (dialog) => { await dialog.accept(); });
+  await button.click();
+  await page.getByText("23件を既読にしました").waitFor();
+  assert.equal(database.prepare("SELECT count(*) AS count FROM item_user_states WHERE is_read = 1").get()?.count, 23);
+  assert.equal(database.prepare("SELECT is_read FROM item_user_states WHERE item_id=1").get()?.is_read, 0);
+  assert.equal(database.prepare("SELECT is_read FROM item_user_states WHERE item_id=25").get(), undefined);
+  await page.getByRole("heading", { name: "Article 1", exact: true }).first().waitFor();
+  await page.locator("#filter-recommended").click();
+  await button.waitFor({ state: "hidden" });
+});
+
 test("keyboard-only reading, translation, saving, unread toggle, and search", async (context) => {
   const database = openDatabase(":memory:");
   context.after(() => database.close());
@@ -90,12 +168,17 @@ test("keyboard-only reading, translation, saving, unread toggle, and search", as
   page.setDefaultTimeout(5_000);
   await page.goto(`http://127.0.0.1:${address.port}`);
 
+  await page.locator("#filter-recommended.active").waitFor();
+  assert.equal(await page.locator("#stream-title").textContent(), "読むべきかも？");
+  assert.equal(await page.locator(".reader-content h1").textContent(), "Second");
+  await page.locator("#filter-all").click();
+  await page.locator(".reader-content h1").getByText("First", { exact: true }).waitFor();
   assert.equal(await page.locator(".reader-content h1").textContent(), "First");
   assert.equal(await page.locator("#total-count").textContent(), "30");
   assert.equal(await page.locator("#pending-count").textContent(), "1");
   assert.equal(await page.locator("#failed-count").textContent(), "1");
   assert.equal(await page.locator("#analysis-failed-count").textContent(), "1");
-  assert.equal(await page.locator("#runtime-status").textContent(), "SQLite · LM Studio (qwen) · 推薦 1");
+  assert.equal(await page.locator("#runtime-status").textContent(), "SQLite · ローカルLLM (qwen) · 推薦 1");
   assert.equal(await page.locator(".reader-summary p").textContent(), "First summary");
   assert.deepEqual(await page.locator(".key-point-headline").allTextContents(), ["First point", "Second point"]);
   assert.deepEqual(await page.locator(".key-point-detail").allTextContents(), ["First detail explains the article."]);
@@ -420,4 +503,48 @@ test("keyboard-only reading, translation, saving, unread toggle, and search", as
   await page.waitForFunction(() => document.querySelector("#source-message")?.textContent?.includes("追加しました"));
   assert.match(await page.locator("#source-message").textContent() ?? "", /追加しました/);
   assert.equal(await page.locator("#source-list .source span").textContent(), "New source");
+});
+
+test("the last recommended article can be marked read with j or u", async (context) => {
+  const database = openDatabase(":memory:");
+  context.after(() => database.close());
+  const timestamp = "2026-08-15T00:00:00.000Z";
+  for (const [id, title] of [[1, "最後の候補"], [2, "関心記事"]] as const) {
+    database.prepare(`INSERT INTO items(id, canonical_url, title, published_at, discovered_at, feed_content, extraction_status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, '本文', 'available', ?, ?)`).run(id, `https://www.tsuyukimakoto.com/${id}`, title, timestamp, timestamp, timestamp, timestamp);
+    database.prepare(`INSERT INTO item_analyses(item_id, kind, model_id, prompt_version, summary_ja, labels_json, priority, key_points_json, item_type, original_language, analyzed_at)
+      VALUES (?, 'analysis', 'test', 'v1', '要約', '[]', 50, '[]', 'article', 'ja', ?)`).run(id, timestamp);
+  }
+  database.prepare("INSERT INTO item_user_states(item_id, is_read, interest, updated_at) VALUES (2, 1, 'interested', ?)").run(timestamp);
+  database.prepare("INSERT INTO item_recommendations(target_item_id, source_item_id, score, model_id, input_version, calculated_at) VALUES (1, 2, 0.9, 'embed-model', 'embedding-v1', ?)").run(timestamp);
+  const config = loadConfig({ NEWSZNAC_PORT: "0", NEWSZNAC_EMBEDDING_MODEL: "embed-model" });
+  const server = createAppServer(resolve(process.cwd(), "public"), createApplicationOperations(database, config, async () => Response.json({ data: [] })));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${address.port}`);
+  await page.getByRole("heading", { name: "最後の候補", exact: true }).first().waitFor();
+  await page.keyboard.press("j");
+  await waitUntil(() => database.prepare("SELECT is_read FROM item_user_states WHERE item_id=1").get()?.is_read === 1, 2_000);
+  await page.locator("#empty:not([hidden])").waitFor();
+  assert.equal(await page.locator(".article-card").count(), 0);
+  database.prepare("UPDATE item_user_states SET is_read=0 WHERE item_id=1").run();
+  await page.reload();
+  await page.getByRole("heading", { name: "最後の候補", exact: true }).first().waitFor();
+  await page.keyboard.press("u");
+  await waitUntil(() => database.prepare("SELECT is_read FROM item_user_states WHERE item_id=1").get()?.is_read === 1, 2_000);
+  await page.locator("#empty:not([hidden])").waitFor();
+  assert.equal(await page.locator(".article-card").count(), 0);
+  database.prepare("UPDATE item_user_states SET is_read=0 WHERE item_id=1").run();
+  await page.reload();
+  await page.getByRole("heading", { name: "最後の候補", exact: true }).first().waitFor();
+  await page.keyboard.press("b");
+  await waitUntil(() => database.prepare("SELECT is_read_later FROM item_user_states WHERE item_id=1").get()?.is_read_later === 1, 2_000);
+  await page.locator("#empty:not([hidden])").waitFor();
+  assert.equal(await page.locator(".article-card").count(), 0);
 });

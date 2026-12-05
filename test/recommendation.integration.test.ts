@@ -183,3 +183,91 @@ test("embedding failures remain retryable without blocking interest updates", as
     assert.equal(reading.list()[0]?.interest, "interested");
   } finally { database.close(); }
 });
+
+test("missing embeddings favor interest and unread items without stopping at already queued work", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    for (let id = 1; id <= 4; id += 1) insertItem(database, id, `Article ${id}`);
+    const config = loadConfig({ NEWSZNAC_EMBEDDING_MODEL: "embed-model" });
+    const service = new RecommendationService(database, config);
+    const reading = new ReadingService(database);
+    reading.setRead(1, true);
+    reading.setRead(2, true);
+    reading.setInterest(2, "interested");
+    service.ensureEmbeddingQueued(2);
+    assert.equal(service.enqueueMissingEmbeddings(1), 1);
+    assert.equal(database.prepare("SELECT count(*) AS n FROM jobs WHERE type='embedding' AND item_id IN (3,4)").get()?.n, 1);
+    assert.equal(database.prepare("SELECT count(*) AS n FROM jobs WHERE type='embedding' AND item_id=1").get()?.n, 0);
+  } finally { database.close(); }
+});
+
+test("analysis backlog does not prevent an interested article from being embedded", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    for (let id = 1; id <= 3; id += 1) insertItem(database, id, `Article ${id}`);
+    const config = loadConfig({ NEWSZNAC_EMBEDDING_MODEL: "embed-model" });
+    const reading = new ReadingService(database);
+    reading.setRead(1, true);
+    reading.setInterest(1, "interested");
+    const service = new RecommendationService(database, config);
+    service.ensureEmbeddingQueued(2);
+    service.ensureEmbeddingQueued(1);
+    const { EnrichmentService } = await import("../src/enrichment/service.js");
+    new EnrichmentService(database).enqueueAnalysis(3, 90, null);
+    const { runAnalysisCycle } = await import("../src/workers/services.js");
+    const embedded: string[] = [];
+    const fetcher = async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/models")) return Response.json({ data: [{ id: "qwen" }, { id: "embed-model" }] });
+      if (String(input).endsWith("/embeddings")) { embedded.push(JSON.parse(String(init?.body)).input); return Response.json({ data: [{ embedding: [1, 0] }] }); }
+      if (String(input).endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: JSON.stringify({ summaryJa: "要約", labels: [], priority: 50, keyPoints: [], itemType: "article", originalLanguage: "en" }) } }] });
+      throw new Error("unexpected request");
+    };
+    await runAnalysisCycle(database, config, fetcher, 3);
+    assert.equal(embedded.length, 2);
+    assert.match(embedded[0]!, /Article 2/);
+    assert.match(embedded[1]!, /Article 1/);
+  } finally { database.close(); }
+});
+
+test("pending embeddings from a previous model process the current model without another queue round", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    insertItem(database, 1, "Article");
+    const previous = new RecommendationService(database, loadConfig({ NEWSZNAC_EMBEDDING_MODEL: "old-model" }));
+    previous.ensureEmbeddingQueued(1);
+    const config = loadConfig({ NEWSZNAC_EMBEDDING_MODEL: "new-model" });
+    const current = new RecommendationService(database, config);
+    const client = new LmStudioClient(config.lmStudioUrl, async () => Response.json({ data: [{ embedding: [1, 0] }] }));
+    await new EnrichmentWorker(database, client, "model-switch", current).runOne("qwen", "v1", new Date(Date.now() + 60_000));
+    assert.equal(database.prepare("SELECT model_id FROM item_embeddings WHERE item_id=1").get()?.model_id, "new-model");
+  } finally { database.close(); }
+});
+
+test("a changed interest source updates the best match and recalculates when its score falls", () => {
+  const database = openDatabase(":memory:");
+  try {
+    for (let id = 1; id <= 3; id += 1) insertItem(database, id, `Article ${id}`);
+    const config = loadConfig({ NEWSZNAC_EMBEDDING_MODEL: "embed-model" });
+    const service = new RecommendationService(database, config);
+    const reading = new ReadingService(database);
+    reading.setInterest(1, "interested");
+    reading.setInterest(2, "interested");
+    const saveVector = (id: number, values: number[]) => {
+      const vector = new Float32Array(values);
+      database.prepare(`INSERT INTO item_embeddings(item_id,model_id,input_version,input_hash,dimensions,vector,l2_norm,embedded_at)
+        VALUES (?, 'embed-model', 'embedding-v1', 'hash', 2, ?, ?, '2026-08-15')
+        ON CONFLICT(item_id,model_id,input_version) DO UPDATE SET vector=excluded.vector,l2_norm=excluded.l2_norm`)
+        .run(id, vectorToBlob(vector), vectorNorm(vector));
+    };
+    saveVector(1, [0.8, 0.6]); saveVector(2, [0.6, 0.8]); saveVector(3, [1, 0]);
+    const job = (sourceItemId: number) => ({ id: 1, type: "recommendation", itemId: sourceItemId, sourceId: null, payload: { sourceItemId }, attempts: 1, maxAttempts: 5 });
+    service.processRecommendationJob(job(1));
+    assert.equal(database.prepare("SELECT source_item_id FROM item_recommendations WHERE target_item_id=3").get()?.source_item_id, 1);
+    saveVector(2, [1, 0]);
+    service.processRecommendationJob(job(2));
+    assert.equal(database.prepare("SELECT source_item_id FROM item_recommendations WHERE target_item_id=3").get()?.source_item_id, 2);
+    saveVector(2, [0, 1]);
+    service.processRecommendationJob(job(2));
+    assert.equal(database.prepare("SELECT source_item_id FROM item_recommendations WHERE target_item_id=3").get()?.source_item_id, 1);
+  } finally { database.close(); }
+});

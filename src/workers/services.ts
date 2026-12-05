@@ -1,3 +1,4 @@
+import { authenticatedLocalFetch } from "../enrichment/auth.js";
 import type { DatabaseSync } from "node:sqlite";
 import { FeedAdapter, HackerNewsAdapter, BlueskyAdapter } from "../collection/adapters.js";
 import { CollectionCoordinator, type CollectionOutcome } from "../collection/coordinator.js";
@@ -86,9 +87,13 @@ export async function runAnalysisCycle(
   nowMilliseconds = Date.now,
   analysisLogger?: AnalysisLogger,
 ): Promise<{ readonly processed: number }> {
+  const localFetch = config.localLlmKeychainEnabled ? authenticatedLocalFetch(fetcher) : fetcher;
   let modelId = config.lmStudioModel;
+  let embeddingAvailable = false;
   try {
-    modelId = selectLoadedModel(modelId, await listLocalModels(config.lmStudioUrl, fetcher));
+    const models = await listLocalModels(config.lmStudioUrl, localFetch);
+    modelId = selectLoadedModel(modelId, models);
+    embeddingAvailable = config.embeddingModel !== null && models.includes(config.embeddingModel);
   } catch {
     // The queued job remains retryable when LM Studio is unavailable.
   }
@@ -96,7 +101,7 @@ export async function runAnalysisCycle(
     database,
     new LmStudioClient(
       config.lmStudioUrl,
-      fetcher,
+      localFetch,
       config.analysisMaxCharacters,
       config.lmStudioReasoningEffort,
       analysisLogger,
@@ -105,10 +110,15 @@ export async function runAnalysisCycle(
     new RecommendationService(database, config),
     observers,
     nowMilliseconds,
+    config.translationPromptVersion,
   );
   new RecommendationService(database, config).enqueueMissingEmbeddings(maxJobs);
   let processed = 0;
-  while (processed < maxJobs && await worker.runOne(modelId, config.analysisPromptVersion)) {
+  while (processed < maxJobs && await worker.runOne(modelId, config.analysisPromptVersion, new Date(), {
+    ...(processed % 4 === 0 ? { preferredType: "recommendation" } : processed % 4 === 1 || processed % 4 === 2 ? { preferredType: "embedding" } : {}),
+    excludeEmbedding: !embeddingAvailable,
+    preferUnreadEmbedding: processed % 4 === 1,
+  })) {
     processed += 1;
   }
   return { processed };

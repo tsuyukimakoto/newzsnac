@@ -3,9 +3,10 @@ const PAGE_SIZE = 10;
 const MAX_RETAINED_ITEMS = 20;
 const LOAD_AHEAD_ROWS = 4;
 const storedHideRead = localStorage.getItem("newzsnac.hideRead");
+const initialFilter = localStorage.getItem("newzsnac.startView") === "all" ? "all" : "recommended";
 const state = {
   items: [], selected: 0, mode: "fast", start: 0, end: 0,
-  loading: false, loadGeneration: 0, navigating: false, filter: { type: "all" }, view: "reader", total: null,
+  loading: false, loadGeneration: 0, navigating: false, filter: { type: initialFilter }, view: "reader", total: null,
   windowOffset: 0, nextCursor: null, activeQuery: "", pageLoad: null,
   hideRead: storedHideRead !== "false",
   chats: new Map(),
@@ -19,11 +20,20 @@ const spacer = document.querySelector("#article-spacer");
 const reader = document.querySelector("#reader");
 const hideRead = document.querySelector("#hide-read");
 hideRead.checked = state.hideRead;
+document.querySelector("#filter-all").classList.toggle("active", initialFilter === "all");
+document.querySelector("#filter-recommended").classList.toggle("active", initialFilter === "recommended");
 
 function escapeHtml(value = "") {
   return String(value).replace(/[&<>'"]/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
   })[character]);
+}
+
+function hatenaBookmarkUrl(value) {
+  if (typeof value !== "string") return null;
+  if (value.startsWith("https://")) return `https://b.hatena.ne.jp/entry/s/${value.slice(8)}`;
+  if (value.startsWith("http://")) return `https://b.hatena.ne.jp/entry/${value.slice(7)}`;
+  return null;
 }
 
 function formatChatText(value = "") {
@@ -68,9 +78,10 @@ function renderList() {
     card.setAttribute("aria-selected", String(index === state.selected));
     const checkbox = state.filter.type === "readLater" && item.isReadLater
       ? `<input class="read-later-check" type="checkbox" aria-label="${escapeHtml(item.title)}を一括原文確認の対象にする" ${state.readLaterSelection.has(item.id) ? "checked" : ""}>` : "";
+    const displayTitle = item.translatedTitle || item.title;
     const title = state.filter.type === "readLater" && item.isReadLater
-      ? `<h2><a class="article-title-link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.title)}</a></h2>`
-      : `<h2>${escapeHtml(item.title)}</h2>`;
+      ? `<h2><a class="article-title-link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(displayTitle)}</a></h2>`
+      : `<h2>${escapeHtml(displayTitle)}</h2>`;
     card.innerHTML = `<div class="card-top"><span>${interestLabel(item)}${escapeHtml(item.source || "SOURCE")} · <time class="publication" datetime="${escapeHtml(item.publishedAt || "")}">${escapeHtml(formatPublishedAt(item.publishedAt))}</time></span>${statusLabel(item)}</div><div class="article-title-row">${checkbox}${title}</div><p>${escapeHtml(item.summary || "要約を作成しています…")}</p>`;
     const selection = card.querySelector(".read-later-check");
     if (selection) {
@@ -92,6 +103,7 @@ function renderList() {
 function updateReadLaterControls() {
   const controls = document.querySelector("#read-later-actions");
   const isReadLater = state.filter.type === "readLater";
+  document.querySelector("#mark-unprotected-read").hidden = state.filter.type !== "all";
   controls.hidden = !isReadLater;
   document.querySelector(".read-toggle").hidden = isReadLater;
   const selectedCount = state.items.filter((item) => item.isReadLater && state.readLaterSelection.has(item.id)).length;
@@ -112,17 +124,20 @@ function renderReader() {
   const recommendation = item.recommendation
     ? `<aside class="recommendation-note"><b>読むべきかも？</b><span>気になった「${escapeHtml(item.recommendation.sourceTitle)}」に内容が近い · 類似度 ${Math.round(item.recommendation.score * 100)}%</span></aside>` : "";
   const contentAction = item.processingState === "failed" ? "" : `<button id="stored-content-button" type="button">${state.mode === "deep" ? "要約に戻る" : "保存済み全文を読む"} <kbd>Space</kbd></button>`;
+  const bookmarkUrl = hatenaBookmarkUrl(item.url);
   const actions = `<div class="reader-actions">
     <button id="interest-button" type="button" aria-pressed="${item.interest === "interested"}">${item.interest === "interested" ? "◆ 気になった" : "◇ 気になった"} <kbd>i</kbd></button>
     ${contentAction}
+    ${bookmarkUrl ? `<a id="hatena-link" href="${escapeHtml(bookmarkUrl)}" target="_blank" rel="noopener noreferrer">はてブのコメント ↗ <kbd>h</kbd></a>` : ""}
     <a id="original-link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">元の記事を開く ↗ <kbd>o</kbd></a>
   </div>`;
-  const heading = `<div class="kicker">${escapeHtml(item.source || "ARTICLE")} · <time datetime="${escapeHtml(item.publishedAt || "")}">${escapeHtml(published)}</time></div><h1>${escapeHtml(item.title)}</h1><div class="byline">${escapeHtml(item.author || "著者不明")}　／　公開 ${escapeHtml(published)}</div>${actions}${recommendation}`;
+  const originalTitle = item.translatedTitle && item.translatedTitle !== item.title ? `<p class="original-title">${escapeHtml(item.title)}</p>` : "";
+  const heading = `<div class="kicker">${escapeHtml(item.source || "ARTICLE")} · <time datetime="${escapeHtml(item.publishedAt || "")}">${escapeHtml(published)}</time></div><h1>${escapeHtml(item.translatedTitle || item.title)}</h1>${originalTitle}<div class="byline">${escapeHtml(item.author || "著者不明")}　／　公開 ${escapeHtml(published)}</div>${actions}${recommendation}`;
   let contentClass;
   let articleMarkup;
   if (state.mode === "deep") {
     contentClass = "reader-content deep-reading";
-    articleMarkup = `${heading}${item.summary ? `<div class="summary compact">${escapeHtml(item.summary)}</div>` : ""}<div class="body article-body">${escapeHtml(item.content || "保存済み本文はありません。").replace(/\n/g, "<br>")}</div><div class="status-line">${statusLabel(item) || "ローカルに保存済み"}</div>`;
+    articleMarkup = `${heading}${item.summary ? `<div class="summary compact">${escapeHtml(item.summary)}</div>` : ""}<div class="body article-body">${escapeHtml(item.translatedContent || item.content || "保存済み本文はありません。").replace(/\n/g, "<br>")}</div><div class="status-line">${statusLabel(item) || "ローカルに保存済み"}</div>`;
   } else {
     contentClass = "reader-content fast-reading";
     const labels = (item.labels || []).map((label) => `<span>${escapeHtml(label)}</span>`).join("");
@@ -132,7 +147,7 @@ function renderReader() {
     const analysis = item.processingState === "failed"
       ? `<section class="extraction-failed"><span class="failure-mark">!</span><div><div class="section-label">RETRIEVAL FAILED</div><h2>本文を取得できませんでした</h2><p>元の記事が一時的に応答しなかった可能性があります。再取得すると、成功後は「準備中」へ移動します。</p><button id="retry-article" type="button" ${retrying ? "disabled" : ""}>${retrying ? "再取得しています…" : "本文を再取得"}</button><p class="retry-error" role="alert" ${retryError ? "" : "hidden"}>${escapeHtml(retryError)}</p></div></section>`
       : item.processingState === "analysis_failed"
-      ? `<section class="extraction-failed analysis-failed"><span class="failure-mark">!</span><div><div class="section-label">ANALYSIS FAILED</div><h2>要約を作成できませんでした</h2><p>LM Studioの応答を処理できませんでした。再試行すると「準備中」へ戻り、保存済み本文からもう一度分析します。</p><button id="retry-article" type="button" ${retrying ? "disabled" : ""}>${retrying ? "再試行しています…" : "分析を再試行"}</button><p class="retry-error" role="alert" ${retryError ? "" : "hidden"}>${escapeHtml(retryError)}</p></div></section>`
+      ? `<section class="extraction-failed analysis-failed"><span class="failure-mark">!</span><div><div class="section-label">ANALYSIS FAILED</div><h2>要約を作成できませんでした</h2><p>ローカルLLMの応答を処理できませんでした。再試行すると「準備中」へ戻り、保存済み本文からもう一度分析します。</p><button id="retry-article" type="button" ${retrying ? "disabled" : ""}>${retrying ? "再試行しています…" : "分析を再試行"}</button><p class="retry-error" role="alert" ${retryError ? "" : "hidden"}>${escapeHtml(retryError)}</p></div></section>`
       : item.summary
       ? `<section class="reader-summary"><div class="section-label">SUMMARY</div><p>${escapeHtml(item.summary)}</p></section><section class="reader-points"><div class="section-label">KEY POINTS</div>${keyPoints ? `<ol>${keyPoints}</ol>` : "<p>判断ポイントはありません。</p>"}</section>${labels ? `<div class="reader-labels">${labels}</div>` : ""}`
       : `<section class="analysis-pending"><span class="pending-mark">◌</span><div><div class="section-label">ANALYSIS</div><h2>要約を準備しています</h2><p>分析が完了すると、ここに要約とポイントを表示します。全文は <kbd>Space</kbd> で確認できます。</p></div></section>`;
@@ -199,7 +214,7 @@ function renderChat(item) {
   const chat = articleChat(item.id);
   if (node.dataset.initialized !== "true") {
     node.dataset.initialized = "true";
-    node.innerHTML = `<div class="chat-head"><div><div class="section-label">LOCAL Q&amp;A</div><h2>この記事について聞く</h2></div><div class="chat-privacy">記事と問答は、このMacのLM Studioだけに送られます。</div></div>
+    node.innerHTML = `<div class="chat-head"><div><div class="section-label">LOCAL Q&amp;A</div><h2>この記事について聞く</h2></div><div class="chat-privacy">記事と問答は、このMacのローカルLLMだけに送られます。</div></div>
       <div class="chat-messages"></div>
       <form class="chat-form"><textarea id="chat-question" maxlength="4000" required placeholder="この記事の前提、影響、見落としを質問する"></textarea><div class="chat-form-footer"><span class="chat-hint">回答は記事と保存済み問答を参照します</span><button type="submit">ローカルAIに聞く</button></div></form>
       <p class="chat-error" role="alert" hidden></p>
@@ -239,7 +254,7 @@ function renderChat(item) {
     <div class="chat-role">${message.role === "user" ? "YOU" : "LOCAL AI"}</div>
     <div class="chat-body"><span class="chat-content">${formatChatText(message.content)}</span>${message.modelId ? `<small class="chat-model">${escapeHtml(message.modelId)}</small>` : ""}</div>
   </div>`).join("");
-  const conversation = messages || `<div class="chat-empty">記事だけでは腑に落ちない点を、手元のLM Studioに質問できます。</div>`;
+  const conversation = messages || `<div class="chat-empty">記事だけでは腑に落ちない点を、手元のローカルLLMに質問できます。</div>`;
   const question = node.querySelector("#chat-question");
   if (document.activeElement !== question && question.value !== chat.draft) question.value = chat.draft;
   node.querySelector(".chat-messages").innerHTML = chat.loaded
@@ -370,7 +385,7 @@ async function addCurrentToReadLater() {
     pushHistory(state.backHistory, current);
     state.forwardHistory = [];
     await loadDashboard();
-    if (state.hideRead) await loadItems(document.querySelector("#search").value.trim(), true, targetId);
+    if (state.hideRead) await loadItems(document.querySelector("#search").value.trim(), true, targetId, targetId !== null);
     else if (state.selected < state.items.length - 1) select(state.selected + 1);
   } catch (error) {
     current.isReadLater = false;
@@ -429,6 +444,27 @@ async function moveForward() {
     const selectedId = state.items[state.selected]?.id;
     if (state.selected >= state.items.length - 1 && state.nextCursor !== null) await loadNextItems();
     const currentIndex = state.items.findIndex((item) => item.id === selectedId);
+    if (currentIndex === state.items.length - 1 && state.nextCursor === null) {
+      const current = state.items[currentIndex];
+      if (!current || current.isRead || current.processingState !== "ready") return;
+      state.navigating = true;
+      document.querySelector("#stream-error").textContent = "";
+      try {
+        await executeOperation("article.read", { articleId: current.id, read: true });
+        current.isRead = true;
+        await loadDashboard();
+        if (state.hideRead || state.filter.type === "recommended") {
+          await loadItems(document.querySelector("#search").value.trim(), true, null, false);
+        } else {
+          renderList();
+        }
+      } catch (error) {
+        document.querySelector("#stream-error").textContent = `既読状態を更新できませんでした: ${error.message}`;
+      } finally {
+        state.navigating = false;
+      }
+      return;
+    }
     await moveFocus((currentIndex >= 0 ? currentIndex : state.selected) + 1);
     return;
   }
@@ -545,7 +581,7 @@ async function loadNextItemsPage() {
   }
 }
 
-async function loadItems(query = "", preservePosition = false, preferredId = null) {
+async function loadItems(query = "", preservePosition = false, preferredId = null, preserveSelected = true) {
   if (!preservePosition && preferredId === null) {
     state.backHistory = [];
     state.forwardHistory = [];
@@ -558,7 +594,7 @@ async function loadItems(query = "", preservePosition = false, preferredId = nul
     const response = await fetch(itemsUrl(query, requestedOffset, requestedLimit));
     const data = await response.json();
     if (generation !== state.loadGeneration) return;
-    const selectedItem = preservePosition ? state.items[state.selected] : null;
+    const selectedItem = preservePosition && preserveSelected ? state.items[state.selected] : null;
     const selectedId = preferredId ?? selectedItem?.id ?? null;
     const scrollTop = list.scrollTop;
     const refreshedItems = data.items || [];
@@ -605,6 +641,7 @@ async function loadItems(query = "", preservePosition = false, preferredId = nul
 
 const streamContexts = {
   all: { kicker: "INBOX", title: "今日の読みもの", emptyTitle: "読める記事はまだありません", emptyDetail: "分析が終わった記事はここに表示されます。" },
+  recommended: { kicker: "RECOMMENDED", title: "読むべきかも？", emptyTitle: "おすすめの記事はまだありません", emptyDetail: "気になった記事に近い未読記事が見つかると表示されます。「すべての記事」から他の記事も確認できます。" },
   pending: { kicker: "PROCESSING", title: "準備中", emptyTitle: "準備中の記事はありません", emptyDetail: "新しい記事を取得すると、分析が終わるまでここに表示されます。" },
   failed: { kicker: "RETRIEVAL", title: "取得失敗", emptyTitle: "取得に失敗した記事はありません", emptyDetail: "本文を取得できなかった記事だけがここに表示されます。" },
   analysis_failed: { kicker: "ANALYSIS", title: "分析失敗", emptyTitle: "分析に失敗した記事はありません", emptyDetail: "再試行上限に達した記事だけがここに表示されます。" },
@@ -625,6 +662,7 @@ function formatMinutes(minutes) {
 }
 
 function activateFilter(button) {
+  document.querySelector("#stream-notice").textContent = "";
   document.querySelectorAll(".source").forEach((node) => node.classList.remove("active"));
   button.classList.add("active");
 }
@@ -668,8 +706,8 @@ async function loadDashboard() {
   const connected = runtime.lmStudio === "connected";
   document.querySelector("#runtime-dot").classList.toggle("warning", !connected);
   document.querySelector("#runtime-status").textContent = connected
-    ? `SQLite · LM Studio (${runtime.activeModel || runtime.configuredModel})${runtime.embedding?.configured ? ` · 推薦 ${runtime.embedding.recommendations}` : " · 埋め込み未設定"}`
-    : `SQLite · LM Studio 未接続 (${runtime.configuredModel || "qwen"})`;
+    ? `SQLite · ローカルLLM (${runtime.activeModel || runtime.configuredModel})${runtime.embedding?.configured ? ` · 推薦 ${runtime.embedding.recommendations}` : " · 埋め込み未設定"}`
+    : `SQLite · ローカルLLM 未接続 (${runtime.configuredModel || "qwen"})`;
 }
 
 function showSourceManager() {
@@ -734,6 +772,27 @@ async function removeReadLaterBatch() {
   }
 }
 
+async function markUnprotectedRead() {
+  if (!confirm("処理が完了した未読記事のうち、「読むべきかも？」「気になった」「保存済み」「あとで読む」以外をすべて既読にします。検索や情報源に関係なく、全記事が対象です。よろしいですか？")) return;
+  const button = document.querySelector("#mark-unprotected-read");
+  const errorNode = document.querySelector("#stream-error");
+  const notice = document.querySelector("#stream-notice");
+  errorNode.textContent = "";
+  notice.textContent = "";
+  button.disabled = true;
+  try {
+    const result = await executeOperation("article.readUnprotected", {});
+    state.backHistory = [];
+    state.forwardHistory = [];
+    await Promise.all([loadDashboard(), loadItems(document.querySelector("#search").value.trim())]);
+    notice.textContent = `${result.count}件を既読にしました`;
+  } catch (error) {
+    errorNode.textContent = `一括既読にできませんでした: ${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 list.addEventListener("scroll", () => requestAnimationFrame(() => {
   renderList();
   const remaining = list.scrollHeight - list.clientHeight - list.scrollTop;
@@ -771,11 +830,16 @@ document.addEventListener("keydown", (event) => {
     const nextId = state.items[state.selected + 1]?.id ?? state.items[state.selected - 1]?.id ?? null;
     executeOperation("article.read", { articleId: item.id, read: item.isRead }).then(async () => {
       await loadDashboard();
-      if (state.hideRead && item.isRead) await loadItems(document.querySelector("#search").value.trim(), true, nextId);
+      if ((state.hideRead || state.filter.type === "recommended") && item.isRead) await loadItems(document.querySelector("#search").value.trim(), true, nextId, nextId !== null);
     }).catch(() => { item.isRead = before; renderList(); });
   } else if (event.key === "t" && item) {
     const before = item.translationStatus; item.translationStatus = "pending"; renderList(); renderReader();
-    executeOperation("article.translate", { articleId: item.id }).catch(() => { item.translationStatus = before; renderList(); renderReader(); });
+    executeOperation("article.translate", { articleId: item.id }).then((result) => {
+      if (result.status === "ready") return loadItems(document.querySelector("#search").value.trim(), true, item.id);
+    }).catch(() => { item.translationStatus = before; renderList(); renderReader(); });
+  } else if (event.key === "h" && state.view === "reader" && item) {
+    const url = hatenaBookmarkUrl(item.url);
+    if (url) { event.preventDefault(); open(url, "_blank", "noopener,noreferrer"); }
   } else if (event.key === "o" && item?.url) open(item.url, "_blank", "noopener,noreferrer");
 });
 
@@ -783,7 +847,7 @@ const searchInput = document.querySelector("#search");
 searchInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") { event.preventDefault(); state.view = "reader"; loadItems(searchInput.value); }
 });
-document.querySelector("#filter-all").onclick = (event) => { state.filter = { type: "all" }; state.view = "reader"; activateFilter(event.currentTarget); loadItems(); };
+document.querySelector("#filter-all").onclick = (event) => { localStorage.setItem("newzsnac.startView", "all"); state.filter = { type: "all" }; state.view = "reader"; activateFilter(event.currentTarget); loadItems(); };
 document.querySelector("#filter-pending").onclick = (event) => { state.filter = { type: "pending" }; state.view = "reader"; activateFilter(event.currentTarget); loadItems(); };
 document.querySelector("#filter-failed").onclick = (event) => { state.filter = { type: "failed" }; state.view = "reader"; activateFilter(event.currentTarget); loadItems(); };
 document.querySelector("#filter-analysis_failed").onclick = (event) => { state.filter = { type: "analysis_failed" }; state.view = "reader"; activateFilter(event.currentTarget); loadItems(); };
@@ -797,7 +861,7 @@ document.querySelector("#filter-read-later").onclick = (event) => {
 };
 document.querySelector("#filter-saved").onclick = (event) => { state.filter = { type: "saved" }; state.view = "reader"; activateFilter(event.currentTarget); loadItems(); };
 document.querySelector("#filter-interested").onclick = (event) => { state.filter = { type: "interested" }; state.view = "reader"; activateFilter(event.currentTarget); loadItems(); };
-document.querySelector("#filter-recommended").onclick = (event) => { state.filter = { type: "recommended" }; state.view = "reader"; activateFilter(event.currentTarget); loadItems(); };
+document.querySelector("#filter-recommended").onclick = (event) => { localStorage.setItem("newzsnac.startView", "recommended"); state.filter = { type: "recommended" }; state.view = "reader"; activateFilter(event.currentTarget); loadItems(); };
 hideRead.addEventListener("change", () => {
   state.hideRead = hideRead.checked;
   localStorage.setItem("newzsnac.hideRead", String(state.hideRead));
@@ -806,10 +870,11 @@ hideRead.addEventListener("change", () => {
 });
 document.querySelector("#new-count").onclick = (event) => { event.currentTarget.hidden = true; state.view = "reader"; loadItems(); };
 document.querySelector("#remove-read-later").onclick = () => { void removeReadLaterBatch(); };
+document.querySelector("#mark-unprotected-read").onclick = () => { void markUnprotectedRead(); };
 document.querySelector(".discover").addEventListener("click", showSourceManager);
 new ResizeObserver(renderList).observe(list);
 await Promise.all([loadDashboard(), loadItems()]);
 setInterval(async () => {
   await loadDashboard();
-  if (state.view === "reader" && !searchInput.value) await loadItems("", true);
+  if (state.view === "reader") await loadItems(searchInput.value.trim(), true);
 }, 10_000);

@@ -42,6 +42,20 @@ test("analysis validates structured output, stores valid results, and orders det
   } finally { database.close(); }
 });
 
+test("automatic translation skips Japanese and previously collected articles", async () => {
+  for (const [automatic, language] of [[1, "ja"], [1, "Japanese"], [0, "en"]] as const) {
+    const database = openDatabase(":memory:");
+    try {
+      const itemId = addItem(database);
+      database.prepare("UPDATE items SET auto_translate = ? WHERE id = ?").run(automatic, itemId);
+      new EnrichmentService(database).enqueueAnalysis(itemId, 50, null);
+      const client = new LmStudioClient(new URL("http://127.0.0.1:1234/v1"), async () => response({ ...valid, originalLanguage: language }));
+      await new EnrichmentWorker(database, client, "worker").runOne("qwen", "analysis-v1");
+      assert.equal(database.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'translation'").get()?.count, 0);
+    } finally { database.close(); }
+  }
+});
+
 test("analysis uses configured reasoning and output limit while rejecting reasoning without final structured content", async () => {
   assert.equal("uniqueItems" in analysisJsonSchema.properties.labels, false);
   let requestBody: Record<string, unknown> | undefined;
@@ -256,9 +270,53 @@ test("translation is queued on demand and reused by model and prompt version", a
     const service = new EnrichmentService(database);
     const queued = service.requestTranslation(itemId, "qwen", "translate-v1");
     assert.equal(queued.status, "queued");
-    const client = new LmStudioClient(new URL("http://127.0.0.1:1234/v1"), async () => response("翻訳済み本文"));
+    const requests: Array<{ messages: Array<{ content: string }> }> = [];
+    const client = new LmStudioClient(new URL("http://127.0.0.1:1234/v1"), async (_input, init) => {
+      requests.push(JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> });
+      return response(requests.length === 1 ? "翻訳済み本文" : "ローカルAI");
+    });
     await new EnrichmentWorker(database, client, "worker").runOne("qwen", "v1");
     assert.deepEqual(service.requestTranslation(itemId, "qwen", "translate-v1"), { status: "ready", content: "翻訳済み本文" });
+    assert.equal(requests.length, 2);
+    assert.match(requests[1]!.messages[0]!.content, /Local AI/);
+    assert.match(requests[1]!.messages[0]!.content, /翻訳済み本文/);
+    assert.equal(database.prepare("SELECT translated_title FROM item_analyses WHERE item_id = ?").get(itemId)?.translated_title, "ローカルAI");
     assert.equal(database.prepare("SELECT count(*) AS count FROM jobs").get()?.count, 1);
+  } finally { database.close(); }
+});
+
+test("queued translation uses the current model after a model change", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const itemId = addItem(database);
+    new EnrichmentService(database).requestTranslation(itemId, "old-model", "translate-v1");
+    const models: string[] = [];
+    const client = new LmStudioClient(new URL("http://127.0.0.1:1234/v1"), async (_input, init) => {
+      models.push((JSON.parse(String(init?.body)) as { model: string }).model);
+      return response(models.length === 1 ? "本文" : "題名");
+    });
+    await new EnrichmentWorker(database, client, "worker").runOne("new-model", "v1");
+    assert.deepEqual(models, ["new-model", "new-model"]);
+    assert.equal(database.prepare("SELECT model_id FROM item_analyses WHERE item_id = ? AND kind = 'translation'").get(itemId)?.model_id, "new-model");
+  } finally { database.close(); }
+});
+
+test("a cached body is reused when adding or retrying title translation", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const itemId = addItem(database);
+    database.prepare(`INSERT INTO item_analyses(item_id, kind, model_id, prompt_version, translated_content, analyzed_at)
+      VALUES (?, 'translation', 'qwen', 'translate-v1', '保存済みの本文訳', '2026-08-15T00:00:00Z')`).run(itemId);
+    const service = new EnrichmentService(database);
+    assert.equal(service.requestTranslation(itemId, "qwen", "translate-v1").status, "queued");
+    const requests: string[] = [];
+    const client = new LmStudioClient(new URL("http://127.0.0.1:1234/v1"), async (_input, init) => {
+      requests.push(String(init?.body));
+      return response("訳題");
+    });
+    await new EnrichmentWorker(database, client, "worker").runOne("qwen", "v1");
+    assert.equal(requests.length, 1);
+    assert.match(requests[0]!, /保存済みの本文訳/);
+    assert.equal(database.prepare("SELECT translated_title FROM item_analyses WHERE item_id = ?").get(itemId)?.translated_title, "訳題");
   } finally { database.close(); }
 });

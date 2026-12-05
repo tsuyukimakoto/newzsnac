@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1720" height="1080" viewBox="0 0 1720 1080" font-family="-apple-system,'Hiragino Sans',sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+  </defs>
+  <rect width="1720" height="1080" fill="#fbfbf9"/>
+  <text x="40" y="30" font-size="18" font-weight="700" fill="#222">Newzsnac — SQLiteスキーマ（17テーブル / item_searchはFTS5仮想テーブル）</text>
+
+  <!-- ドメイン背景 -->
+  <rect x="30" y="50" width="540" height="470" rx="14" fill="#eaf3fb" stroke="#7fa8c9"/>
+  <text x="46" y="76" font-size="13" font-weight="700" fill="#3a6d94">収集 — 情報源</text>
+
+  <rect x="610" y="300" width="360" height="380" rx="14" fill="#fdf6e3" stroke="#c9a94e"/>
+  <text x="626" y="326" font-size="13" font-weight="700" fill="#8a6d1a">コア — 記事</text>
+
+  <rect x="1010" y="50" width="680" height="510" rx="14" fill="#f2ecfa" stroke="#a07fd0"/>
+  <text x="1026" y="76" font-size="13" font-weight="700" fill="#6b4fa0">分析 — LM Studioジョブ</text>
+
+  <rect x="30" y="560" width="600" height="470" rx="14" fill="#e9f6ec" stroke="#7fb88d"/>
+  <text x="46" y="586" font-size="13" font-weight="700" fill="#3d7a4d">ユーザー — 読了・関心・推薦グループ</text>
+
+  <rect x="670" y="740" width="300" height="200" rx="14" fill="#fbecec" stroke="#d09090"/>
+  <text x="686" y="766" font-size="13" font-weight="700" fill="#a05555">問答 — 記事Chat</text>
+
+  <rect x="1010" y="600" width="680" height="430" rx="14" fill="#f4f4f2" stroke="#aaa"/>
+  <text x="1026" y="626" font-size="13" font-weight="700" fill="#666">補助 — 検索・履歴・ビュー</text>
+
+  <!-- 収集ドメインのテーブル -->
+  <g font-size="11">
+    <rect x="50" y="90" width="240" height="250" rx="8" fill="#fff" stroke="#5b8db8"/>
+    <text x="60" y="110" font-size="13" font-weight="700" fill="#2c5f8a">sources</text>
+    <line x1="50" y1="118" x2="290" y2="118" stroke="#cdd" />
+    <text x="60" y="136" font-family="ui-monospace,monospace" fill="#333"><tspan x="60" dy="0">id PK</tspan><tspan x="60" dy="15">kind rss|atom|hn|bluesky|zenn</tspan><tspan x="60" dy="15">canonical_url UNIQUE</tspan><tspan x="60" dy="15">display_name / group_name</tspan><tspan x="60" dy="15">status active|paused</tspan><tspan x="60" dy="15">base_priority 0-100</tspan><tspan x="60" dy="15">fetch_interval_minutes</tspan><tspan x="60" dy="15">summary_enabled 他フラグ</tspan><tspan x="60" dy="15">excluded_keywords_json</tspan><tspan x="60" dy="15">cursor / etag / last_modified</tspan><tspan x="60" dy="15">next_fetch_at / failure_count</tspan><tspan x="60" dy="15">last_error</tspan></text>
+
+    <rect x="330" y="90" width="220" height="140" rx="8" fill="#fff" stroke="#5b8db8"/>
+    <text x="340" y="110" font-size="13" font-weight="700" fill="#2c5f8a">source_items</text>
+    <line x1="330" y1="118" x2="550" y2="118" stroke="#cdd"/>
+    <text x="340" y="136" font-family="ui-monospace,monospace" fill="#333"><tspan x="340" dy="0">source_id → sources</tspan><tspan x="340" dy="15">item_id → items</tspan><tspan x="340" dy="15">(PK: source_id + item_id)</tspan><tspan x="340" dy="15">external_id / source_url</tspan><tspan x="340" dy="15">raw_metadata_json</tspan></text>
+
+    <rect x="50" y="370" width="240" height="120" rx="8" fill="#fff" stroke="#5b8db8"/>
+    <text x="60" y="390" font-size="13" font-weight="700" fill="#2c5f8a">source_candidates</text>
+    <line x1="50" y1="398" x2="290" y2="398" stroke="#cdd"/>
+    <text x="60" y="416" font-family="ui-monospace,monospace" fill="#333"><tspan x="60" dy="0">id PK / kind</tspan><tspan x="60" dy="15">canonical_url UNIQUE</tspan><tspan x="60" dy="15">status candidate|hidden|</tspan><tspan x="60" dy="15">  dismissed|subscribed</tspan><tspan x="60" dy="15">overlap_ratio / reason</tspan></text>
+
+    <rect x="330" y="370" width="220" height="100" rx="8" fill="#fff" stroke="#5b8db8"/>
+    <text x="340" y="390" font-size="13" font-weight="700" fill="#2c5f8a">source_candidate_evidence</text>
+    <line x1="330" y1="398" x2="550" y2="398" stroke="#cdd"/>
+    <text x="340" y="416" font-family="ui-monospace,monospace" fill="#333"><tspan x="340" dy="0">candidate_id → candidates</tspan><tspan x="340" dy="15">item_id → items (null可)</tspan><tspan x="340" dy="15">evidence_type / value</tspan></text>
+  </g>
+
+  <!-- コア -->
+  <g font-size="11">
+    <rect x="640" y="350" width="300" height="300" rx="8" fill="#fff" stroke="#b08a2e"/>
+    <text x="650" y="370" font-size="13" font-weight="700" fill="#7a5f14">items</text>
+    <line x1="640" y1="378" x2="940" y2="378" stroke="#e5d9b0"/>
+    <text x="650" y="396" font-family="ui-monospace,monospace" fill="#333"><tspan x="650" dy="0">id PK</tspan><tspan x="650" dy="15">canonical_url UNIQUE</tspan><tspan x="650" dy="15">title / author</tspan><tspan x="650" dy="15">original_language</tspan><tspan x="650" dy="15">published_at / discovered_at</tspan><tspan x="650" dy="15">feed_content</tspan><tspan x="650" dy="15">extracted_content</tspan><tspan x="650" dy="15">extraction_status:</tspan><tspan x="650" dy="15">  pending|available|failed</tspan><tspan x="650" dy="15">auto_translate</tspan><tspan x="650" dy="15">estimated_reading_minutes</tspan></text>
+  </g>
+
+  <!-- 分析ドメイン -->
+  <g font-size="11">
+    <rect x="1030" y="90" width="290" height="250" rx="8" fill="#fff" stroke="#8e6fc8"/>
+    <text x="1040" y="110" font-size="13" font-weight="700" fill="#5c3fa0">item_analyses</text>
+    <line x1="1030" y1="118" x2="1320" y2="118" stroke="#d5c8ee"/>
+    <text x="1040" y="136" font-family="ui-monospace,monospace" fill="#333"><tspan x="1040" dy="0">id PK</tspan><tspan x="1040" dy="15">item_id → items</tspan><tspan x="1040" dy="15">kind: analysis|translation</tspan><tspan x="1040" dy="15">model_id / prompt_version</tspan><tspan x="1040" dy="15">summary_ja</tspan><tspan x="1040" dy="15">labels_json</tspan><tspan x="1040" dy="15">key_points_json</tspan><tspan x="1040" dy="15">priority 0-100</tspan><tspan x="1040" dy="15">item_type / original_language</tspan><tspan x="1040" dy="15">translated_content</tspan><tspan x="1040" dy="15">translated_title</tspan></text>
+
+    <rect x="1360" y="90" width="300" height="250" rx="8" fill="#fff" stroke="#8e6fc8"/>
+    <text x="1370" y="110" font-size="13" font-weight="700" fill="#5c3fa0">jobs</text>
+    <line x1="1360" y1="118" x2="1660" y2="118" stroke="#d5c8ee"/>
+    <text x="1370" y="136" font-family="ui-monospace,monospace" fill="#333"><tspan x="1370" dy="0">id PK / type</tspan><tspan x="1370" dy="15">item_id → items</tspan><tspan x="1370" dy="15">source_id → sources</tspan><tspan x="1370" dy="15">payload_json</tspan><tspan x="1370" dy="15">status: pending|running|</tspan><tspan x="1370" dy="15">  retry_wait|completed|failed</tspan><tspan x="1370" dy="15">attempts / max_attempts</tspan><tspan x="1370" dy="15">available_at / priority</tspan><tspan x="1370" dy="15">lease_owner / lease_expires_at</tspan><tspan x="1370" dy="15">last_error</tspan></text>
+
+    <rect x="1030" y="380" width="290" height="130" rx="8" fill="#fff" stroke="#8e6fc8"/>
+    <text x="1040" y="400" font-size="13" font-weight="700" fill="#5c3fa0">item_embeddings</text>
+    <line x1="1030" y1="408" x2="1320" y2="408" stroke="#d5c8ee"/>
+    <text x="1040" y="426" font-family="ui-monospace,monospace" fill="#333"><tspan x="1040" dy="0">item_id → items (PK)</tspan><tspan x="1040" dy="15">model_id / input_version (PK)</tspan><tspan x="1040" dy="15">vector BLOB / dimensions</tspan><tspan x="1040" dy="15">input_hash / l2_norm</tspan></text>
+
+    <rect x="1360" y="380" width="300" height="130" rx="8" fill="#fff" stroke="#8e6fc8"/>
+    <text x="1370" y="400" font-size="13" font-weight="700" fill="#5c3fa0">item_recommendations</text>
+    <line x1="1360" y1="408" x2="1660" y2="408" stroke="#d5c8ee"/>
+    <text x="1370" y="426" font-family="ui-monospace,monospace" fill="#333"><tspan x="1370" dy="0">target_item_id PK → items</tspan><tspan x="1370" dy="15">source_item_id → items</tspan><tspan x="1370" dy="15">score -1..1</tspan><tspan x="1370" dy="15">model_id / input_version</tspan></text>
+  </g>
+
+  <!-- ユーザードメイン -->
+  <g font-size="11">
+    <rect x="50" y="610" width="250" height="190" rx="8" fill="#fff" stroke="#5f9e6e"/>
+    <text x="60" y="630" font-size="13" font-weight="700" fill="#2f7a44">item_user_states</text>
+    <line x1="50" y1="638" x2="300" y2="638" stroke="#c4e0cc"/>
+    <text x="60" y="656" font-family="ui-monospace,monospace" fill="#333"><tspan x="60" dy="0">item_id PK → items</tspan><tspan x="60" dy="15">is_read / read_at</tspan><tspan x="60" dy="15">is_saved / saved_at</tspan><tspan x="60" dy="15">interest:</tspan><tspan x="60" dy="15">  interested|not_interested</tspan><tspan x="60" dy="15">is_read_later / read_later_at</tspan></text>
+
+    <rect x="340" y="610" width="270" height="130" rx="8" fill="#fff" stroke="#5f9e6e"/>
+    <text x="350" y="630" font-size="13" font-weight="700" fill="#2f7a44">reading_sessions</text>
+    <line x1="340" y1="638" x2="610" y2="638" stroke="#c4e0cc"/>
+    <text x="350" y="656" font-family="ui-monospace,monospace" fill="#333"><tspan x="350" dy="0">id PK / view_name</tspan><tspan x="350" dy="15">query_json / sort_order</tspan><tspan x="350" dy="15">current_item_id → items</tspan><tspan x="350" dy="15">scroll_offset / baseline_at</tspan></text>
+
+    <rect x="340" y="770" width="270" height="70" rx="8" fill="#fff" stroke="#5f9e6e"/>
+    <text x="350" y="790" font-size="13" font-weight="700" fill="#2f7a44">related_item_groups</text>
+    <line x1="340" y1="798" x2="610" y2="798" stroke="#c4e0cc"/>
+    <text x="350" y="816" font-family="ui-monospace,monospace" fill="#333"><tspan x="350" dy="0">id PK / created_at</tspan></text>
+
+    <rect x="340" y="870" width="270" height="120" rx="8" fill="#fff" stroke="#5f9e6e"/>
+    <text x="350" y="890" font-size="13" font-weight="700" fill="#2f7a44">related_item_members</text>
+    <line x1="340" y1="898" x2="610" y2="898" stroke="#c4e0cc"/>
+    <text x="350" y="916" font-family="ui-monospace,monospace" fill="#333"><tspan x="350" dy="0">group_id → groups (PK)</tspan><tspan x="350" dy="15">item_id → items (PK)</tspan><tspan x="350" dy="15">similarity / reason</tspan></text>
+  </g>
+
+  <!-- 問答ドメイン -->
+  <g font-size="11">
+    <rect x="690" y="780" width="260" height="140" rx="8" fill="#fff" stroke="#c07070"/>
+    <text x="700" y="800" font-size="13" font-weight="700" fill="#963c3c">article_chat_messages</text>
+    <line x1="690" y1="808" x2="950" y2="808" stroke="#eacccc"/>
+    <text x="700" y="826" font-family="ui-monospace,monospace" fill="#333"><tspan x="700" dy="0">id PK</tspan><tspan x="700" dy="15">item_id → items</tspan><tspan x="700" dy="15">role: user|assistant</tspan><tspan x="700" dy="15">content / model_id</tspan></text>
+  </g>
+
+  <!-- 補助ドメイン -->
+  <g font-size="11">
+    <rect x="1030" y="650" width="300" height="170" rx="8" fill="#fff" stroke="#888"/>
+    <text x="1040" y="670" font-size="13" font-weight="700" fill="#555">item_search（FTS5仮想）</text>
+    <line x1="1030" y1="678" x2="1330" y2="678" stroke="#ddd"/>
+    <text x="1040" y="696" font-family="ui-monospace,monospace" fill="#333"><tspan x="1040" dy="0">rowid = items.id</tspan><tspan x="1040" dy="15">title / author</tspan><tspan x="1040" dy="15">content / summary / labels</tspan><tspan x="1040" dy="15">（itemsとitem_analysesの</tspan><tspan x="1040" dy="15">トリガーで自動同期）</tspan></text>
+
+    <rect x="1370" y="650" width="290" height="150" rx="8" fill="#fff" stroke="#888"/>
+    <text x="1380" y="670" font-size="13" font-weight="700" fill="#555">action_history</text>
+    <line x1="1370" y1="678" x2="1660" y2="678" stroke="#ddd"/>
+    <text x="1380" y="696" font-family="ui-monospace,monospace" fill="#333"><tspan x="1380" dy="0">id</tspan><tspan x="1380" dy="15">action / target_type / target_id</tspan><tspan x="1380" dy="15">caller: web|cli|openclaw</tspan><tspan x="1380" dy="15">result / details_json</tspan></text>
+
+    <rect x="1030" y="860" width="300" height="120" rx="8" fill="#fff" stroke="#888"/>
+    <text x="1040" y="880" font-size="13" font-weight="700" fill="#555">smart_views</text>
+    <line x1="1030" y1="888" x2="1330" y2="888" stroke="#ddd"/>
+    <text x="1040" y="906" font-family="ui-monospace,monospace" fill="#333"><tspan x="1040" dy="0">id PK / name UNIQUE</tspan><tspan x="1040" dy="15">query / filters_json</tspan><tspan x="1040" dy="15">sort_order</tspan></text>
+  </g>
+
+  <!-- リレーション矢印 -->
+  <g stroke="#555" stroke-width="1.6" fill="none">
+    <line x1="330" y1="130" x2="294" y2="130" marker-end="url(#arrow)"/>
+    <path d="M 440 230 V 430 H 636" marker-end="url(#arrow)"/>
+    <path d="M 1030 200 H 985 V 420 H 944" marker-end="url(#arrow)"/>
+    <line x1="475" y1="870" x2="475" y2="844" marker-end="url(#arrow)"/>
+    <line x1="290" y1="425" x2="326" y2="425" marker-end="url(#arrow)"/>
+    <path d="M 940 610 H 985 V 700 H 1026" stroke-dasharray="6 4" marker-end="url(#arrow)"/>
+  </g>
+  <g font-size="10.5" fill="#555">
+    <text x="296" y="122">source_id</text>
+    <text x="450" y="420">item_id</text>
+    <text x="950" y="240">item_id</text>
+    <text x="482" y="862">group_id</text>
+    <text x="292" y="417">candidate_id</text>
+    <text x="952" y="660">トリガー同期</text>
+  </g>
+</svg>

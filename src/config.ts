@@ -7,6 +7,7 @@ export interface AppConfig {
   readonly databasePath: string;
   readonly pidPath: string;
   readonly lmStudioUrl: URL;
+  readonly localLlmKeychainEnabled: boolean;
   readonly lmStudioModel: string;
   readonly lmStudioReasoningEffort: LmStudioReasoningEffort;
   readonly analysisTelemetryEnabled: boolean;
@@ -157,6 +158,7 @@ export function loadConfig(
     databasePath,
     pidPath,
     lmStudioUrl: parseLmStudioUrl(actualEnvironment.NEWSZNAC_LM_STUDIO_URL),
+    localLlmKeychainEnabled: parseBoolean(actualEnvironment.NEWSZNAC_LLM_KEYCHAIN_ENABLED, false, "NEWSZNAC_LLM_KEYCHAIN_ENABLED"),
     lmStudioModel: nonEmpty(actualEnvironment.NEWSZNAC_LM_STUDIO_MODEL, CONFIG_DEFAULTS.lmStudioModel, "NEWSZNAC_LM_STUDIO_MODEL"),
     lmStudioReasoningEffort: parseLmStudioReasoningEffort(actualEnvironment.NEWSZNAC_LM_STUDIO_REASONING_EFFORT),
     analysisTelemetryEnabled: parseBoolean(

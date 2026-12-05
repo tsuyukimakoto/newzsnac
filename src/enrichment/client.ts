@@ -73,20 +73,20 @@ export class LmStudioClient {
     }
     if (!response.ok) {
       this.logAnalysis(startedAt, null, "failed", "http-error");
-      throw new Error(`LM Studio returned HTTP ${response.status}: ${(await response.text()).slice(0, 1_000)}`);
+      throw new Error(`Local LLM returned HTTP ${response.status}: ${(await response.text()).slice(0, 1_000)}`);
     }
     const body = await response.json() as ChatCompletionBody;
     const contentJson = body.choices?.[0]?.message?.content;
     if (!contentJson) {
       this.logAnalysis(startedAt, body, "failed", "missing-content");
-      throw new Error("LM Studio response did not contain structured content");
+      throw new Error("Local LLM response did not contain structured content");
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(contentJson);
     } catch {
       this.logAnalysis(startedAt, body, "failed", "invalid-json");
-      throw new Error(`LM Studio returned invalid JSON: ${contentJson.slice(0, 300)}`);
+      throw new Error(`Local LLM returned invalid JSON: ${contentJson.slice(0, 300)}`);
     }
     try {
       const result = validateAnalysis(parsed);
@@ -137,11 +137,17 @@ export class LmStudioClient {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ model, reasoning_effort: this.reasoningEffort, temperature: 0, messages: [{ role: "user", content: `次の全文を日本語へ翻訳してください。\n${content}` }] }),
     });
-    if (!response.ok) throw new Error(`LM Studio returned HTTP ${response.status}: ${(await response.text()).slice(0, 1_000)}`);
+    if (!response.ok) throw new Error(`Local LLM returned HTTP ${response.status}: ${(await response.text()).slice(0, 1_000)}`);
     const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
     const translated = body.choices?.[0]?.message?.content;
-    if (!translated) throw new Error("LM Studio response did not contain a translation");
+    if (!translated) throw new Error("Local LLM response did not contain a translation");
     return translated;
+  }
+
+  async translateTitle(model: string, title: string, translatedContent: string): Promise<string> {
+    return this.chat(model, [
+      { role: "user", content: `次の記事の日本語訳を文脈として、原題を自然な日本語に翻訳してください。翻訳したタイトルだけを返してください。\n原題: ${title}\n記事の日本語訳:\n${translatedContent}` },
+    ]);
   }
 
   async chat(model: string, messages: readonly ChatCompletionMessage[]): Promise<string> {
@@ -150,12 +156,12 @@ export class LmStudioClient {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ model, reasoning_effort: this.reasoningEffort, temperature: 0.2, max_tokens: 4_096, stream: false, messages }),
     });
-    if (!response.ok) throw new Error(`LM Studio chat returned HTTP ${response.status}: ${(await response.text()).slice(0, 1_000)}`);
+    if (!response.ok) throw new Error(`Local LLM chat returned HTTP ${response.status}: ${(await response.text()).slice(0, 1_000)}`);
     const body = await response.json() as { choices?: Array<{ finish_reason?: string; message?: { content?: string } }> };
     const choice = body.choices?.[0];
     const answer = choice?.message?.content?.trim();
-    if (!answer && choice?.finish_reason === "length") throw new Error("LM Studio ran out of output tokens before producing an answer");
-    if (!answer) throw new Error("LM Studio response did not contain an answer");
+    if (!answer && choice?.finish_reason === "length") throw new Error("Local LLM ran out of output tokens before producing an answer");
+    if (!answer) throw new Error("Local LLM response did not contain an answer");
     return answer;
   }
 
@@ -165,11 +171,11 @@ export class LmStudioClient {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ model, input }),
     });
-    if (!response.ok) throw new Error(`LM Studio embeddings returned HTTP ${response.status}: ${(await response.text()).slice(0, 1_000)}`);
+    if (!response.ok) throw new Error(`Local LLM embeddings returned HTTP ${response.status}: ${(await response.text()).slice(0, 1_000)}`);
     const body = await response.json() as { data?: Array<{ embedding?: unknown }> };
     const value = body.data?.[0]?.embedding;
     if (!Array.isArray(value) || value.length === 0 || !value.every((entry) => typeof entry === "number" && Number.isFinite(entry))) {
-      throw new Error("LM Studio response did not contain a finite embedding vector");
+      throw new Error("Local LLM response did not contain a finite embedding vector");
     }
     const vector = Float32Array.from(value as number[]);
     if (![...vector].every(Number.isFinite)) throw new Error("LM Studio embedding exceeds Float32 range");
