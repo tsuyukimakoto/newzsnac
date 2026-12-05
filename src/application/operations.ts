@@ -1,3 +1,4 @@
+import { authenticatedLocalFetch } from "../enrichment/auth.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppConfig } from "../config.js";
 import { DiscoveryService } from "../discovery/service.js";
@@ -13,7 +14,7 @@ import { ArticleRecoveryService } from "../collection/recovery.js";
 
 export const operationNames = [
   "source.resolve", "source.preview", "source.add", "source.pause", "source.resume",
-  "source.list", "candidate.list", "candidate.dismiss", "article.list", "article.search", "article.save", "article.read", "article.readLater", "article.readLaterBatch", "article.interest", "article.translate", "article.retry", "article.analysis.retry",
+  "source.list", "candidate.list", "candidate.dismiss", "article.list", "article.search", "article.save", "article.read", "article.readUnprotected", "article.readLater", "article.readLaterBatch", "article.interest", "article.translate", "article.retry", "article.analysis.retry",
   "article.chat.list", "article.chat.ask", "article.chat.handoff",
   "dashboard.summary", "runtime.status",
 ] as const;
@@ -44,7 +45,7 @@ function integer(input: Record<string, unknown>, key: string): number {
 
 const mutatingOperations = new Set<OperationName>([
   "source.add", "source.pause", "source.resume", "candidate.dismiss",
-  "article.save", "article.read", "article.readLater", "article.readLaterBatch", "article.translate",
+  "article.save", "article.read", "article.readUnprotected", "article.readLater", "article.readLaterBatch", "article.translate",
   "article.interest",
   "article.retry",
   "article.analysis.retry",
@@ -145,6 +146,9 @@ export class ApplicationOperations {
       case "article.read": {
         const id = integer(input, "articleId"); const read = boolean(input, "read");
         return this.mutate(name, String(id), caller, () => { this.reading.setRead(id, read); return { articleId: id, read }; });
+      }
+      case "article.readUnprotected": {
+        return this.mutate(name, "all", caller, () => ({ count: this.reading.markUnprotectedRead() }));
       }
       case "article.readLater": {
         const id = integer(input, "articleId"); const readLater = boolean(input, "readLater");
@@ -267,7 +271,7 @@ export class ApplicationOperations {
       this.config.recommendationSimilarityThreshold,
       this.config.embeddingModel ?? "__disabled__", this.config.embeddingInputVersion);
     try {
-      const models = await listLocalModels(this.config.lmStudioUrl, this.fetcher);
+      const models = await listLocalModels(this.config.lmStudioUrl, this.config.localLlmKeychainEnabled ? authenticatedLocalFetch(this.fetcher) : this.fetcher);
       return {
         sqlite: "connected", lmStudio: "connected", configuredModel: this.config.lmStudioModel,
         activeModel: selectLoadedModel(this.config.lmStudioModel, models), models,
@@ -286,7 +290,7 @@ export class ApplicationOperations {
 
   private async activeModelId(): Promise<string> {
     try {
-      return selectLoadedModel(this.config.lmStudioModel, await listLocalModels(this.config.lmStudioUrl, this.fetcher));
+      return selectLoadedModel(this.config.lmStudioModel, await listLocalModels(this.config.lmStudioUrl, this.config.localLlmKeychainEnabled ? authenticatedLocalFetch(this.fetcher) : this.fetcher));
     } catch {
       return this.config.lmStudioModel;
     }
@@ -378,7 +382,7 @@ export function createApplicationOperations(database: DatabaseSync, config: AppC
   const recommendations = new RecommendationService(database, config);
   const chat = new ArticleChatService(database, new LmStudioClient(
     config.lmStudioUrl,
-    fetcher,
+    config.localLlmKeychainEnabled ? authenticatedLocalFetch(fetcher) : fetcher,
     config.analysisMaxCharacters,
     config.lmStudioReasoningEffort,
   ), config.chatContextMaxCharacters);

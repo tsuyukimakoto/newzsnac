@@ -16,6 +16,8 @@ END`;
 export interface ArticleListItem {
   readonly id: number;
   readonly title: string;
+  readonly translatedTitle: string | null;
+  readonly translatedContent: string | null;
   readonly canonicalUrl: string;
   readonly isRead: boolean;
   readonly isSaved: boolean;
@@ -40,6 +42,8 @@ export interface ArticleListItem {
 interface ArticleRow {
   id: number;
   title: string;
+  translated_title: string | null;
+  translated_content: string | null;
   canonical_url: string;
   is_read: number | null;
   is_saved: number | null;
@@ -88,7 +92,7 @@ function keyPointArray(value: string): readonly KeyPoint[] {
 
 function mapArticle(row: ArticleRow): ArticleListItem {
   return {
-    id: row.id, title: row.title, canonicalUrl: row.canonical_url,
+    id: row.id, title: row.title, translatedTitle: row.translated_title, translatedContent: row.translated_content, canonicalUrl: row.canonical_url,
     isRead: Boolean(row.is_read), isSaved: Boolean(row.is_saved), isReadLater: Boolean(row.is_read_later), interest: row.interest, priority: row.priority,
     estimatedReadingMinutes: row.estimated_reading_minutes ?? 5,
     author: row.author, publishedAt: row.published_at,
@@ -121,6 +125,25 @@ export class ReadingService {
     this.upsertState(itemId, { isRead: read, readAt: read ? timestamp(now) : null });
   }
 
+  markUnprotectedRead(now = new Date()): number {
+    const at = timestamp(now);
+    const result = this.database.prepare(`
+      INSERT INTO item_user_states(item_id, is_read, read_at, updated_at)
+      SELECT i.id, 1, ?, ? FROM items i
+      LEFT JOIN item_user_states u ON u.item_id = i.id
+      WHERE ${processingStateSql} = 'ready'
+        AND coalesce(u.is_read, 0) = 0 AND coalesce(u.is_saved, 0) = 0
+        AND coalesce(u.is_read_later, 0) = 0 AND coalesce(u.interest, '') != 'interested'
+        AND NOT EXISTS (
+          SELECT 1 FROM item_recommendations r WHERE r.target_item_id = i.id
+            AND r.model_id = ? AND r.input_version = ? AND r.score >= ?
+            AND u.interest IS NULL
+        )
+      ON CONFLICT(item_id) DO UPDATE SET is_read = 1, read_at = excluded.read_at, updated_at = excluded.updated_at
+    `).run(at, at, this.recommendationModel, this.embeddingInputVersion, this.recommendationSimilarityThreshold);
+    return Number(result.changes);
+  }
+
   setSaved(itemId: number, saved: boolean, now = new Date()): void {
     this.upsertState(itemId, { isSaved: saved, savedAt: saved ? timestamp(now) : null });
   }
@@ -148,6 +171,8 @@ export class ReadingService {
     const sourceId = options.sourceId ?? null;
     const rows = this.database.prepare(`
       SELECT i.id, i.title, i.canonical_url, u.is_read, u.is_saved, u.is_read_later, u.interest,
+        (SELECT t.translated_title FROM item_analyses t WHERE t.item_id=i.id AND t.kind='translation' ORDER BY t.analyzed_at DESC, t.id DESC LIMIT 1) AS translated_title,
+        (SELECT t.translated_content FROM item_analyses t WHERE t.item_id=i.id AND t.kind='translation' ORDER BY t.analyzed_at DESC, t.id DESC LIMIT 1) AS translated_content,
         max(a.priority) AS priority, i.estimated_reading_minutes, i.author, i.published_at,
         coalesce(i.extracted_content, i.feed_content) AS content,
         max(a.summary_ja) AS summary, max(a.labels_json) AS labels_json,
@@ -155,8 +180,8 @@ export class ReadingService {
         i.extraction_status,
         ${processingStateSql} AS processing_state,
         CASE
-          WHEN EXISTS(SELECT 1 FROM item_analyses t WHERE t.item_id=i.id AND t.kind='translation') THEN 'ready'
           WHEN EXISTS(SELECT 1 FROM jobs j WHERE j.item_id=i.id AND j.type='translation' AND j.status IN ('pending','running','retry_wait')) THEN 'pending'
+          WHEN EXISTS(SELECT 1 FROM item_analyses t WHERE t.item_id=i.id AND t.kind='translation' AND t.translated_content IS NOT NULL) THEN 'ready'
           ELSE NULL
         END AS translation_status
         ,r.source_item_id AS recommendation_source_id, ri.title AS recommendation_source_title,
@@ -196,6 +221,8 @@ export class ReadingService {
         FROM item_search WHERE item_search MATCH ?
       )
       SELECT i.id, i.title, i.canonical_url, u.is_read, u.is_saved, u.is_read_later, u.interest,
+        (SELECT t.translated_title FROM item_analyses t WHERE t.item_id=i.id AND t.kind='translation' ORDER BY t.analyzed_at DESC, t.id DESC LIMIT 1) AS translated_title,
+        (SELECT t.translated_content FROM item_analyses t WHERE t.item_id=i.id AND t.kind='translation' ORDER BY t.analyzed_at DESC, t.id DESC LIMIT 1) AS translated_content,
         max(a.priority) AS priority, i.estimated_reading_minutes, i.author, i.published_at,
         coalesce(i.extracted_content, i.feed_content) AS content,
         max(a.summary_ja) AS summary, max(a.labels_json) AS labels_json,
@@ -203,8 +230,8 @@ export class ReadingService {
         i.extraction_status,
         ${processingStateSql} AS processing_state,
         CASE
-          WHEN EXISTS(SELECT 1 FROM item_analyses t WHERE t.item_id=i.id AND t.kind='translation') THEN 'ready'
           WHEN EXISTS(SELECT 1 FROM jobs j WHERE j.item_id=i.id AND j.type='translation' AND j.status IN ('pending','running','retry_wait')) THEN 'pending'
+          WHEN EXISTS(SELECT 1 FROM item_analyses t WHERE t.item_id=i.id AND t.kind='translation' AND t.translated_content IS NOT NULL) THEN 'ready'
           ELSE NULL
         END AS translation_status
         ,r.source_item_id AS recommendation_source_id, ri.title AS recommendation_source_title,

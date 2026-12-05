@@ -98,17 +98,17 @@ export class EnrichmentService {
     return { articleId: itemId, retried: true, processingState: "pending" };
   }
 
-  requestTranslation(itemId: number, modelId: string, promptVersion: string): { status: "ready"; content: string } | { status: "queued"; jobId: number } {
+  requestTranslation(itemId: number, modelId: string, promptVersion: string, priority = 100): { status: "ready"; content: string } | { status: "queued"; jobId: number } {
     const cached = this.database.prepare(`
-      SELECT translated_content FROM item_analyses
+      SELECT translated_content, translated_title FROM item_analyses
       WHERE item_id = ? AND kind = 'translation' AND model_id = ? AND prompt_version = ?
     `).get(itemId, modelId, promptVersion);
-    if (cached?.translated_content) return { status: "ready", content: String(cached.translated_content) };
+    if (cached?.translated_content && cached.translated_title) return { status: "ready", content: String(cached.translated_content) };
     const existing = this.database.prepare(`
       SELECT id FROM jobs WHERE type = 'translation' AND item_id = ? AND status IN ('pending', 'running', 'retry_wait') LIMIT 1
     `).get(itemId);
     if (existing) return { status: "queued", jobId: Number(existing.id) };
-    return { status: "queued", jobId: this.queue.enqueue("translation", { itemId, modelId, promptVersion }, { itemId, priority: 100 }) };
+    return { status: "queued", jobId: this.queue.enqueue("translation", { itemId, modelId, promptVersion }, { itemId, priority }) };
   }
 }
 
@@ -121,10 +121,11 @@ export class EnrichmentWorker {
     private readonly recommendations?: RecommendationService,
     private readonly observers: EnrichmentWorkerObservers = {},
     private readonly nowMilliseconds: () => number = Date.now,
+    private readonly translationPromptVersion = "translate-v1",
   ) { this.queue = new JobQueue(database); }
 
-  async runOne(modelId: string, promptVersion: string, now = new Date()): Promise<boolean> {
-    const job = this.queue.claim(this.owner, 5 * 60_000, now);
+  async runOne(modelId: string, promptVersion: string, now = new Date(), options: { preferredType?: string; excludeEmbedding?: boolean; preferUnreadEmbedding?: boolean } = {}): Promise<boolean> {
+    const job = this.queue.claim(this.owner, 5 * 60_000, now, options);
     if (!job) return false;
     const startedAt = this.nowMilliseconds();
     let analysisCompleted: Omit<ArticleAnalysisCompletedEvent, "durationMs"> | undefined;
@@ -156,7 +157,7 @@ export class EnrichmentWorker {
         }
         return true;
       }
-      const item = this.database.prepare("SELECT title, coalesce(extracted_content, feed_content) AS content FROM items WHERE id = ?").get(job.itemId);
+      const item = this.database.prepare("SELECT title, auto_translate, coalesce(extracted_content, feed_content) AS content FROM items WHERE id = ?").get(job.itemId);
       if (!item?.content) throw new Error("Item content is unavailable");
       if (job.type === "analysis") {
         const completion = await this.client.analyzeWithMetrics(modelId, String(item.title), String(item.content));
@@ -171,6 +172,9 @@ export class EnrichmentWorker {
             original_language=excluded.original_language, analyzed_at=excluded.analyzed_at
         `).run(job.itemId, modelId, promptVersion, result.summaryJa, JSON.stringify(result.labels), result.priority,
           JSON.stringify(result.keyPoints), result.itemType, result.originalLanguage, now.toISOString());
+        if (item.auto_translate && !/^(ja(?:[-_].*)?|japanese|日本語)$/i.test(result.originalLanguage.trim())) {
+          new EnrichmentService(this.database).requestTranslation(job.itemId!, modelId, this.translationPromptVersion, 0);
+        }
         this.recommendations?.ensureEmbeddingQueued(job.itemId!);
         analysisCompleted = {
           articleId: job.itemId!,
@@ -179,14 +183,18 @@ export class EnrichmentWorker {
           ...(completion.metrics.tokensPerSecond === undefined ? {} : { tokensPerSecond: completion.metrics.tokensPerSecond }),
         };
       } else if (job.type === "translation") {
-        const payload = job.payload as { modelId?: string; promptVersion?: string };
-        const actualModel = payload.modelId ?? modelId; const actualPrompt = payload.promptVersion ?? promptVersion;
-        const translated = await this.client.translate(actualModel, String(item.content));
+        const payload = job.payload as { promptVersion?: string };
+        const actualModel = modelId; const actualPrompt = payload.promptVersion ?? promptVersion;
+        const cached = this.database.prepare(`SELECT translated_content FROM item_analyses WHERE item_id = ? AND kind = 'translation' AND model_id = ? AND prompt_version = ?`).get(job.itemId, actualModel, actualPrompt);
+        const translated = cached?.translated_content ? String(cached.translated_content) : await this.client.translate(actualModel, String(item.content));
         this.database.prepare(`
           INSERT INTO item_analyses(item_id, kind, model_id, prompt_version, translated_content, analyzed_at)
           VALUES (?, 'translation', ?, ?, ?, ?)
           ON CONFLICT(item_id, kind, model_id, prompt_version) DO UPDATE SET translated_content=excluded.translated_content, analyzed_at=excluded.analyzed_at
         `).run(job.itemId, actualModel, actualPrompt, translated, now.toISOString());
+        const translatedTitle = await this.client.translateTitle(actualModel, String(item.title), translated);
+        this.database.prepare(`UPDATE item_analyses SET translated_title = ?, analyzed_at = ? WHERE item_id = ? AND kind = 'translation' AND model_id = ? AND prompt_version = ?`)
+          .run(translatedTitle, now.toISOString(), job.itemId, actualModel, actualPrompt);
       } else {
         throw new Error(`Unsupported enrichment job: ${job.type}`);
       }

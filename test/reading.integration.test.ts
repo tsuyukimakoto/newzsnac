@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openDatabase } from "../src/db/database.js";
 import { ReadingService } from "../src/reading/service.js";
+import { createApplicationOperations } from "../src/application/operations.js";
+import { loadConfig } from "../src/config.js";
 
 function insertItem(database: ReturnType<typeof openDatabase>, id: number, discoveredAt: string, minutes: number, analyzed = true): void {
   database.prepare(`
@@ -16,6 +18,32 @@ function insertItem(database: ReturnType<typeof openDatabase>, id: number, disco
     VALUES (?, 'analysis', 'fixture', 'fixture', ?, '[]', 50, '[]', 'article', 'en', ?)
   `).run(id, `Summary ${id}`, discoveredAt);
 }
+
+test("bulk read preserves protected articles and unfinished processing", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const now = "2026-08-15T00:00:00Z";
+    for (let id = 1; id <= 11; id++) insertItem(database, id, now, 1, id !== 7 && id !== 8 && id !== 11);
+    const reading = new ReadingService(database, "embed-model", "embedding-v1", 0.86);
+    reading.setInterest(2, "interested");
+    reading.setSaved(3, true);
+    reading.setReadLater(4, true);
+    reading.setRead(4, false);
+    reading.setRead(9, true, new Date("2026-01-01T00:00:00Z"));
+    database.prepare("UPDATE items SET extraction_status='failed' WHERE id=8").run();
+    database.prepare("INSERT INTO jobs(type, item_id, payload_json, status, available_at, created_at, updated_at) VALUES ('analysis', 11, '{}', 'failed', ?, ?, ?)").run(now, now, now);
+    database.prepare("INSERT INTO item_recommendations(target_item_id, source_item_id, score, model_id, input_version, calculated_at) VALUES (5, 2, 0.9, 'embed-model', 'embedding-v1', ?), (6, 2, 0.8, 'embed-model', 'embedding-v1', ?)").run(now, now);
+    const operations = createApplicationOperations(database, loadConfig({ NEWSZNAC_EMBEDDING_MODEL: "embed-model" }));
+    const result = await operations.execute("article.readUnprotected", {}, "web");
+    assert.deepEqual(result.ok && result.data, { count: 3 });
+    const states = database.prepare("SELECT item_id, is_read, read_at FROM item_user_states ORDER BY item_id").all();
+    assert.deepEqual(states.filter((row) => row.is_read === 1).map((row) => row.item_id), [1, 6, 9, 10]);
+    assert.equal(states.find((row) => row.item_id === 9)?.read_at, "2026-01-01T00:00:00.000Z");
+    assert.equal(states.find((row) => row.item_id === 11), undefined);
+    const repeated = await operations.execute("article.readUnprotected", {}, "web");
+    assert.deepEqual(repeated.ok && repeated.data, { count: 0 });
+  } finally { database.close(); }
+});
 
 test("reading sessions retain order and position when newer items arrive", () => {
   const database = openDatabase(":memory:");

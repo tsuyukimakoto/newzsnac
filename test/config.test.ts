@@ -12,6 +12,7 @@ test("loadConfig returns local-first defaults", () => {
   assert.equal(config.pidPath, "/tmp/newzsnac-test/data/newzsnac.pid");
   assert.equal(config.lmStudioUrl.href, "http://127.0.0.1:1234/v1");
   assert.equal(config.lmStudioModel, "qwen");
+  assert.equal(config.localLlmKeychainEnabled, false);
   assert.equal(config.lmStudioReasoningEffort, "medium");
   assert.equal(config.analysisTelemetryEnabled, false);
   assert.equal(config.logLevel, "info");
@@ -93,7 +94,7 @@ test("loadConfig reads .env while process environment takes precedence", () => {
 
 test("loadConfig rejects a non-local LM Studio endpoint", () => {
   assert.throws(
-    () => loadConfig({ NEWSZNAC_LM_STUDIO_URL: "https://example.com/v1" }),
+    () => loadConfig({ NEWSZNAC_LM_STUDIO_URL: "https://www.tsuyukimakoto.com/v1" }),
     /must point to this computer/,
   );
 });
@@ -151,4 +152,9 @@ test("loadConfig validates the local chat context limit", () => {
 test("loadConfig validates the local analysis input limit", () => {
   assert.equal(loadConfig({ NEWSZNAC_ANALYSIS_MAX_CHARACTERS: "16000" }).analysisMaxCharacters, 16_000);
   assert.throws(() => loadConfig({ NEWSZNAC_ANALYSIS_MAX_CHARACTERS: "999" }), /1000 through 100000/);
+});
+
+test("Keychain authentication is opt-in and validates its setting", () => {
+  assert.equal(loadConfig({ NEWSZNAC_LLM_KEYCHAIN_ENABLED: "true" }).localLlmKeychainEnabled, true);
+  assert.throws(() => loadConfig({ NEWSZNAC_LLM_KEYCHAIN_ENABLED: "yes" }), /NEWSZNAC_LLM_KEYCHAIN_ENABLED/);
 });
