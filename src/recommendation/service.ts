@@ -124,12 +124,18 @@ export class RecommendationService {
   enqueueMissingEmbeddings(limit = 100): number {
     if (!this.config.embeddingModel) return 0;
     const rows = this.database.prepare(`
-      SELECT i.id FROM items i
+      SELECT i.id FROM items i LEFT JOIN item_user_states u ON u.item_id = i.id
       WHERE NOT EXISTS (
         SELECT 1 FROM item_embeddings e
         WHERE e.item_id = i.id AND e.model_id = ? AND e.input_version = ?
       )
-      ORDER BY i.published_at DESC, i.id DESC LIMIT ?
+        AND NOT EXISTS (
+          SELECT 1 FROM jobs j WHERE j.item_id = i.id AND j.type = 'embedding'
+            AND j.status IN ('pending', 'running', 'retry_wait')
+        )
+        AND (u.interest = 'interested' OR (coalesce(u.is_read, 0) = 0 AND u.interest IS NULL))
+      ORDER BY CASE WHEN u.interest = 'interested' THEN 1 ELSE 0 END DESC,
+        i.published_at DESC, i.id DESC LIMIT ?
     `).all(this.config.embeddingModel, this.config.embeddingInputVersion, limit);
     let queued = 0;
     for (const row of rows) if (this.ensureEmbeddingQueued(Number(row.id)) !== null) queued += 1;
@@ -174,8 +180,7 @@ export class RecommendationService {
         SELECT 1 FROM jobs WHERE type = 'embedding' AND item_id = ? AND id <> ?
           AND status IN ('pending', 'running', 'retry_wait') LIMIT 1
       `).get(job.itemId, job.id);
-      if (!newer) this.queue.enqueue("embedding", { model, inputVersion: this.config.embeddingInputVersion, inputHash: input.hash }, { itemId: job.itemId, priority: 40 });
-      return;
+      if (newer) return;
     }
     const cached = this.database.prepare(`
       SELECT 1 FROM item_embeddings WHERE item_id = ? AND model_id = ? AND input_version = ? AND input_hash = ?
@@ -258,9 +263,31 @@ export class RecommendationService {
   private recalculateFromSource(sourceId: number, now: Date): readonly RecommendationCalculation[] {
     const state = this.database.prepare("SELECT interest FROM item_user_states WHERE item_id = ?").get(sourceId);
     if (state?.interest !== "interested") return [];
+    const source = this.embedding(sourceId);
+    if (!source) return [];
+    const existingForTarget = this.database.prepare(`
+      SELECT r.source_item_id, r.score FROM item_recommendations r
+      JOIN item_user_states u ON u.item_id = r.source_item_id AND u.interest = 'interested'
+      WHERE r.target_item_id = ? AND r.model_id = ? AND r.input_version = ?
+    `);
+    const update = this.database.prepare(`
+      UPDATE item_recommendations SET source_item_id = ?, score = ?, calculated_at = ? WHERE target_item_id = ?
+    `);
     const calculations: RecommendationCalculation[] = [];
     for (const targetId of this.eligibleTargetIds()) {
-      const result = this.recalculateTarget(targetId, now);
+      const target = this.embedding(targetId);
+      if (!target) continue;
+      const existing = existingForTarget.get(targetId, this.config.embeddingModel!, this.config.embeddingInputVersion);
+      if (!existing || Number(existing.source_item_id) === sourceId) {
+        const result = this.recalculateTarget(targetId, now);
+        if (result) calculations.push(result);
+        continue;
+      }
+      const score = cosineSimilarity(source, target);
+      const currentScore = Number(existing.score);
+      if (score <= currentScore && (score !== currentScore || sourceId > Number(existing.source_item_id))) continue;
+      update.run(sourceId, score, now.toISOString(), targetId);
+      const result = { targetItemId: targetId, sourceItemId: sourceId, score };
       if (result) calculations.push(result);
     }
     return calculations;
