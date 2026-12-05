@@ -18,7 +18,7 @@ test("migrations, WAL, FTS, concurrent connections, leases, and backup restore",
   context.after(() => second.close());
 
   assert.equal(first.prepare("PRAGMA journal_mode").get()?.journal_mode, "wal");
-  assert.equal(first.prepare("SELECT count(*) AS count FROM schema_migrations").get()?.count, 11);
+  assert.equal(first.prepare("SELECT count(*) AS count FROM schema_migrations").get()?.count, 14);
   assert.deepEqual(
     first.prepare("SELECT name, dflt_value FROM pragma_table_info('item_user_states') WHERE name IN ('is_read_later', 'read_later_at') ORDER BY name").all().map((row) => ({ ...row })),
     [

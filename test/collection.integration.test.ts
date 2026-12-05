@@ -5,6 +5,7 @@ import { CollectionCoordinator } from "../src/collection/coordinator.js";
 import { ItemRepository, extractArticle, normalizeUrl, titleSimilarity } from "../src/collection/normalize.js";
 import type { CollectionAdapter } from "../src/collection/types.js";
 import { openDatabase } from "../src/db/database.js";
+import { migrations } from "../src/db/migrations.js";
 
 const feedXml = `<?xml version="1.0"?><rss><channel><title>Feed</title>
   <item><title>Local story</title><link>https://example.com/story?utm_source=test#top</link></item>
@@ -25,6 +26,25 @@ test("feed adapter sends cache conditions and skips unchanged feeds", async () =
   assert.equal(observedHeaders?.get("if-modified-since"), "yesterday");
   assert.equal(result.notModified, true);
   assert.equal(result.items.length, 0);
+});
+
+test("restores only unambiguous saved trailing slashes", () => {
+  const database = openDatabase(":memory:");
+  try {
+    const now = new Date().toISOString();
+    database.prepare("INSERT INTO sources(id, kind, canonical_url, display_name, created_at, updated_at) VALUES (1, 'rss', ?, 'Feed', ?, ?)")
+      .run("https://www.tsuyukimakoto.com/feed", now, now);
+    const item = database.prepare("INSERT INTO items(id, canonical_url, title, discovered_at, created_at, updated_at) VALUES (?, ?, 'Story', ?, ?, ?)");
+    const source = database.prepare("INSERT INTO source_items(source_id, item_id, external_id, source_url, discovered_at) VALUES (1, ?, ?, ?, ?)");
+    item.run(1, "https://www.tsuyukimakoto.com/story", now, now, now);
+    source.run(1, "1", "https://www.tsuyukimakoto.com/story/?utm_source=feed", now);
+    item.run(2, "https://www.tsuyukimakoto.com/other", now, now, now);
+    item.run(3, "https://www.tsuyukimakoto.com/other/", now, now, now);
+    source.run(2, "2", "https://www.tsuyukimakoto.com/other/", now);
+    migrations.find((migration) => migration.version === 13)!.apply!(database);
+    assert.equal(database.prepare("SELECT canonical_url FROM items WHERE id=1").get()?.canonical_url, "https://www.tsuyukimakoto.com/story/");
+    assert.equal(database.prepare("SELECT canonical_url FROM items WHERE id=2").get()?.canonical_url, "https://www.tsuyukimakoto.com/other");
+  } finally { database.close(); }
 });
 
 test("collection isolates adapter failures and increases retry delay", async () => {
@@ -78,17 +98,23 @@ test("normalization merges canonical URLs while preserving sources and offline c
       externalId: "1", url: "https://EXAMPLE.com/story/?utm_source=one#section", title: "Shared story", feedContent: "offline body",
     });
     const secondItem = repository.save(secondSource, {
-      externalId: "2", url: "https://example.com/story", title: "Shared story",
+      externalId: "2", url: "https://example.com/story/", title: "Shared story",
     });
     assert.equal(firstItem, secondItem);
+    assert.equal(normalizeUrl("https://www.tsuyukimakoto.com/story/?q=1"), "https://www.tsuyukimakoto.com/story/?q=1");
+    assert.notEqual(normalizeUrl("https://www.tsuyukimakoto.com/story/"), normalizeUrl("https://www.tsuyukimakoto.com/story"));
     assert.deepEqual(repository.saveWithStatus(secondSource, {
-      externalId: "2", url: "https://example.com/story", title: "Shared story",
+      externalId: "2", url: "https://example.com/story/", title: "Shared story",
     }), { itemId: firstItem, created: false });
     assert.deepEqual(repository.saveWithStatus(firstSource, {
       externalId: "3", url: "https://example.com/new-story", title: "New story",
     }), { itemId: firstItem + 1, created: true });
     assert.equal(database.prepare("SELECT count(*) AS count FROM source_items").get()?.count, 3);
     assert.equal(database.prepare("SELECT feed_content FROM items WHERE id = ?").get(firstItem)?.feed_content, "offline body");
+    const distinctItem = repository.save(secondSource, {
+      externalId: "different", url: "https://example.com/story", title: "Different story",
+    });
+    assert.notEqual(distinctItem, firstItem);
     assert.equal(normalizeUrl("https://example.com/a?gclid=x#b"), "https://example.com/a");
     assert.ok(titleSimilarity("SQLite local reader", "A local SQLite reader") > 0.5);
     assert.equal(await extractArticle("https://example.com", async () => new Response("<article><h1>Title</h1><p>Body &amp; text</p></article>")), "Title Body & text");

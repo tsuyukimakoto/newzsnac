@@ -14,7 +14,6 @@ export function normalizeUrl(value: string): string {
     }
   }
   url.hostname = url.hostname.toLowerCase();
-  if (url.pathname !== "/") url.pathname = url.pathname.replace(/\/$/, "");
   return url.href;
 }
 
@@ -55,8 +54,8 @@ export class ItemRepository {
     const readingMinutes = metadata?.readingMinutes ?? null;
     this.database.prepare(`
       INSERT INTO items(canonical_url, title, author, published_at, discovered_at, feed_content,
-        extracted_content, content_hash, extraction_status, estimated_reading_minutes, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        extracted_content, content_hash, extraction_status, estimated_reading_minutes, created_at, updated_at, auto_translate)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
       ON CONFLICT(canonical_url) DO UPDATE SET
         title = excluded.title, author = coalesce(excluded.author, items.author),
         feed_content = coalesce(excluded.feed_content, items.feed_content),

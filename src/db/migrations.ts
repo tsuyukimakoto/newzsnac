@@ -1,7 +1,11 @@
+import type { DatabaseSync } from "node:sqlite";
+import { normalizeUrl } from "../collection/normalize.js";
+
 export interface Migration {
   readonly version: number;
   readonly name: string;
   readonly sql: string;
+  readonly apply?: (database: DatabaseSync) => void;
 }
 
 export const migrations: readonly Migration[] = [
@@ -393,5 +397,41 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX item_user_states_read_later_idx
         ON item_user_states(is_read_later, read_later_at DESC, item_id DESC);
     `,
+  },
+  {
+    version: 12,
+    name: "translated_title",
+    sql: `ALTER TABLE item_analyses ADD COLUMN translated_title TEXT;`,
+  },
+  {
+    version: 13,
+    name: "restore_unambiguous_trailing_slashes",
+    sql: "",
+    apply(database) {
+      const rows = database.prepare(`SELECT i.id, i.canonical_url, s.source_url
+        FROM items i JOIN source_items s ON s.item_id = i.id ORDER BY i.id`).all() as unknown as
+        { id: number; canonical_url: string; source_url: string }[];
+      const groups = new Map<number, { current: string; urls: Set<string>; invalid: boolean }>();
+      for (const row of rows) {
+        const group = groups.get(row.id) ?? { current: row.canonical_url, urls: new Set<string>(), invalid: false };
+        try { group.urls.add(normalizeUrl(row.source_url)); } catch { group.invalid = true; }
+        groups.set(row.id, group);
+      }
+      const exists = database.prepare("SELECT 1 FROM items WHERE canonical_url = ?");
+      const update = database.prepare("UPDATE items SET canonical_url = ? WHERE id = ?");
+      for (const [id, group] of groups) {
+        if (group.invalid || group.urls.size !== 1) continue;
+        const target = [...group.urls][0]!;
+        const parsed = new URL(target);
+        if (parsed.pathname === "/" || !parsed.pathname.endsWith("/")) continue;
+        parsed.pathname = parsed.pathname.slice(0, -1);
+        if (parsed.href === group.current && !exists.get(target)) update.run(target, id);
+      }
+    },
+  },
+  {
+    version: 14,
+    name: "automatic_translation_for_new_items",
+    sql: `ALTER TABLE items ADD COLUMN auto_translate INTEGER NOT NULL DEFAULT 0 CHECK (auto_translate IN (0, 1));`,
   },
 ];

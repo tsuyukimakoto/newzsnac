@@ -36,6 +36,7 @@ export function migrate(database: DatabaseSync): void {
         continue;
       }
       database.exec(migration.sql);
+      migration.apply?.(database);
       record.run(migration.version, migration.name, new Date().toISOString());
       database.exec("COMMIT");
     } catch (error) {
