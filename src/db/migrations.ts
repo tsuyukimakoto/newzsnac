@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { normalizeUrl } from "../collection/normalize.js";
+import { isPlaceholder } from "../enrichment/schema.js";
 
 export interface Migration {
   readonly version: number;
@@ -433,5 +434,31 @@ export const migrations: readonly Migration[] = [
     version: 14,
     name: "automatic_translation_for_new_items",
     sql: `ALTER TABLE items ADD COLUMN auto_translate INTEGER NOT NULL DEFAULT 0 CHECK (auto_translate IN (0, 1));`,
+  },
+  {
+    version: 15,
+    name: "recover_placeholder_analyses",
+    sql: `CREATE TABLE IF NOT EXISTS placeholder_analysis_backup AS SELECT * FROM item_analyses WHERE 0;`,
+    apply(database) {
+      const rows = database.prepare("SELECT id, item_id, summary_ja, key_points_json FROM item_analyses WHERE kind = 'analysis'").all() as unknown as { id: number; item_id: number; summary_ja: string | null; key_points_json: string }[];
+      const backup = database.prepare("INSERT INTO placeholder_analysis_backup SELECT * FROM item_analyses WHERE id = ?");
+      const remove = database.prepare("DELETE FROM item_analyses WHERE id = ?");
+      const affected = new Set<number>();
+      for (const row of rows) {
+        const points = JSON.parse(row.key_points_json) as { headline?: unknown; detail?: unknown }[];
+        const badPoint = points.some((point) => [point.headline, point.detail].some((value) => typeof value === 'string' && value.trim() !== '' && isPlaceholder(value)));
+        if (!(row.summary_ja && isPlaceholder(row.summary_ja)) && !badPoint) continue;
+        backup.run(row.id);
+        remove.run(row.id);
+        affected.add(row.item_id);
+      }
+      const enqueue = database.prepare(`INSERT INTO jobs(type, item_id, payload_json, status, priority, attempts, max_attempts, available_at, created_at, updated_at)
+        SELECT 'analysis', i.id, json_object('itemId', i.id), 'pending', 0, 0, 5, ?, ?, ? FROM items i
+        WHERE i.id = ? AND i.extraction_status != 'failed' AND nullif(trim(coalesce(i.extracted_content, i.feed_content, '')), '') IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM item_analyses a WHERE a.item_id = i.id AND a.kind = 'analysis')
+        AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.item_id = i.id AND j.type = 'analysis' AND j.status IN ('pending', 'running', 'retry_wait'))`);
+      const now = new Date().toISOString();
+      for (const itemId of affected) enqueue.run(now, now, now, itemId);
+    },
   },
 ];

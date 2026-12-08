@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openDatabase } from "../src/db/database.js";
+import { migrate, openDatabase } from "../src/db/database.js";
 import { LmStudioClient } from "../src/enrichment/client.js";
 import { EnrichmentService, EnrichmentWorker, deterministicPreScore } from "../src/enrichment/service.js";
 import { analysisJsonSchema, validateAnalysis } from "../src/enrichment/schema.js";
@@ -23,6 +23,77 @@ const valid = {
   keyPoints: [{ headline: "ローカル処理", detail: "記事本文を端末内のモデルだけで分析する。" }],
   itemType: "article", originalLanguage: "en",
 };
+
+test("migration preserves placeholder analyses and queues one recovery", () => {
+  const database = openDatabase(":memory:");
+  try {
+    const itemId = addItem(database);
+    database.prepare("DELETE FROM schema_migrations WHERE version = 15").run();
+    database.prepare(`INSERT INTO item_analyses(item_id, kind, model_id, prompt_version, summary_ja, key_points_json, analyzed_at)
+      VALUES (?, 'analysis', 'qwen', 'v1', '...', '[{"headline":"...","detail":"..."}]', '2026-08-15T00:00:00Z')`).run(itemId);
+    migrate(database);
+    assert.equal(database.prepare("SELECT count(*) AS count FROM item_analyses WHERE item_id = ?").get(itemId)?.count, 0);
+    assert.equal(database.prepare("SELECT count(*) AS count FROM placeholder_analysis_backup WHERE item_id = ?").get(itemId)?.count, 1);
+    assert.equal(database.prepare("SELECT count(*) AS count FROM jobs WHERE item_id = ? AND status = 'pending'").get(itemId)?.count, 1);
+    migrate(database);
+    assert.equal(database.prepare("SELECT count(*) AS count FROM jobs WHERE item_id = ?").get(itemId)?.count, 1);
+  } finally { database.close(); }
+});
+
+test("placeholder analysis is rejected and retries stop at the configured limit", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const itemId = addItem(database);
+    new EnrichmentService(database).enqueueAnalysis(itemId, 50, null, new Date("2026-08-15T00:00:00Z"));
+    let analyses = 0;
+    let diagnostics = 0;
+    const client = new LmStudioClient(new URL("http://127.0.0.1:1234/v1"), async (_input, init) => {
+      const request = JSON.parse(String(init?.body)) as { response_format?: unknown };
+      if (!request.response_format) { diagnostics++; return response("原因は特定できません。"); }
+      analyses++;
+      return response({ ...valid, summaryJa: "...", keyPoints: [{ headline: "…", detail: "..." }] });
+    });
+    const worker = new EnrichmentWorker(database, client, "worker");
+    for (let hour = 0; hour < 5; hour++) {
+      await worker.runOne("qwen", "v1", new Date(Date.parse("2026-08-15T00:00:00Z") + hour * 3_600_000));
+    }
+    assert.equal(database.prepare("SELECT count(*) AS count FROM item_analyses").get()?.count, 0);
+    const job = database.prepare("SELECT status, attempts, last_error FROM jobs").get();
+    assert.equal(job?.status, "failed");
+    assert.equal(job?.attempts, 5);
+    assert.match(String(job?.last_error), /原因は特定できません/);
+    assert.equal(analyses, 5);
+    assert.equal(diagnostics, 1);
+    assert.equal(await worker.runOne("qwen", "v1", new Date("2026-08-16T00:00:00Z")), false);
+  } finally { database.close(); }
+});
+
+test("placeholder validation covers each field and allows ordinary ellipses", () => {
+  for (const output of [
+    { ...valid, summaryJa: " … " },
+    { ...valid, keyPoints: [{ headline: "...", detail: "説明" }] },
+    { ...valid, keyPoints: [{ headline: "見出し", detail: "・・・" }] },
+  ]) assert.throws(() => validateAnalysis(output), /placeholder/);
+  assert.equal(validateAnalysis({ ...valid, summaryJa: "記事の要約…" }).summaryJa, "記事の要約…");
+});
+
+test("diagnostic failure leaves the final job failed", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const itemId = addItem(database);
+    new EnrichmentService(database).enqueueAnalysis(itemId, 50, null, new Date("2026-08-15T00:00:00Z"));
+    database.prepare("UPDATE jobs SET max_attempts = 1").run();
+    const client = new LmStudioClient(new URL("http://127.0.0.1:1234/v1"), async (_input, init) => {
+      const request = JSON.parse(String(init?.body)) as { response_format?: unknown };
+      if (!request.response_format) throw new Error("diagnostic unavailable");
+      return response({ ...valid, summaryJa: "..." });
+    });
+    await new EnrichmentWorker(database, client, "worker").runOne("qwen", "v1", new Date("2026-08-15T00:00:00Z"));
+    const job = database.prepare("SELECT status, last_error FROM jobs").get();
+    assert.equal(job?.status, "failed");
+    assert.match(String(job?.last_error), /問い合わせは失敗または時間切れ/);
+  } finally { database.close(); }
+});
 
 test("analysis validates structured output, stores valid results, and orders deterministically", async () => {
   const database = openDatabase(":memory:");

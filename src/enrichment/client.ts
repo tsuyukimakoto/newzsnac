@@ -150,10 +150,10 @@ export class LmStudioClient {
     ]);
   }
 
-  async chat(model: string, messages: readonly ChatCompletionMessage[]): Promise<string> {
+  async chat(model: string, messages: readonly ChatCompletionMessage[], signal?: AbortSignal): Promise<string> {
     const url = new URL(`${this.endpoint.pathname.replace(/\/$/, "")}/chat/completions`, this.endpoint);
     const response = await this.fetcher(url, {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { "content-type": "application/json" }, ...(signal ? { signal } : {}),
       body: JSON.stringify({ model, reasoning_effort: this.reasoningEffort, temperature: 0.2, max_tokens: 4_096, stream: false, messages }),
     });
     if (!response.ok) throw new Error(`Local LLM chat returned HTTP ${response.status}: ${(await response.text()).slice(0, 1_000)}`);
